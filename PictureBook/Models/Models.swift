@@ -56,5 +56,48 @@ struct AlbumInfo: Identifiable {
     let title: String
     let photoCount: Int
     let keyAsset: PHAsset?
-    let isSmartAlbum: Bool
+}
+
+/// A folder of albums as the user arranged it in the Photos app. Folders can nest.
+struct AlbumFolder: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let children: [AlbumNode]
+
+    /// Every album in this folder, including those in subfolders.
+    var allAlbums: [AlbumInfo] { children.flatMap(\.allAlbums) }
+
+    static func == (lhs: AlbumFolder, rhs: AlbumFolder) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
+/// One entry in the album picker: either an album or a folder of albums.
+enum AlbumNode: Identifiable {
+    case album(AlbumInfo)
+    case folder(AlbumFolder)
+
+    var id: String {
+        switch self {
+        case .album(let album): album.id
+        case .folder(let folder): folder.id
+        }
+    }
+
+    var allAlbums: [AlbumInfo] {
+        switch self {
+        case .album(let album): [album]
+        case .folder(let folder): folder.allAlbums
+        }
+    }
+}
+
+/// The albums offered in the picker, grouped the way the Photos app shows them.
+struct AlbumLibrary {
+    /// The user's albums and folders, in the order they arranged them in Photos.
+    var myAlbums: [AlbumNode] = []
+    /// iCloud Shared Albums.
+    var sharedAlbums: [AlbumInfo] = []
+
+    var isEmpty: Bool { myAlbums.isEmpty && sharedAlbums.isEmpty }
+    var allAlbums: [AlbumInfo] { myAlbums.flatMap(\.allAlbums) + sharedAlbums }
 }

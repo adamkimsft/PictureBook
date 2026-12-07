@@ -52,41 +52,49 @@ final class PhotoLibraryService: NSObject, PHPhotoLibraryChangeObserver {
 
     // MARK: Albums
 
-    /// The albums the user can turn into books: their own albums plus a few useful smart albums.
+    /// The albums the user can turn into books, organized like the Photos app: their own albums
+    /// and folders in the order they arranged them, plus shared albums. Smart albums are excluded.
     /// Runs on a background thread: counting the photos in every album hits the Photos
     /// database once or twice per album, which is too slow for the main thread.
     @concurrent
-    nonisolated func fetchAlbums() async -> [AlbumInfo] {
-        var albums: [AlbumInfo] = []
+    nonisolated func fetchAlbums() async -> AlbumLibrary {
+        var library = AlbumLibrary()
+        library.myAlbums = nodes(in: PHCollection.fetchTopLevelUserCollections(with: nil))
 
-        let userAlbums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
-        userAlbums.enumerateObjects { collection, _, _ in
-            if let info = self.albumInfo(for: collection, isSmart: false) { albums.append(info) }
+        let shared = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumCloudShared, options: nil)
+        shared.enumerateObjects { collection, _, _ in
+            if let info = self.albumInfo(for: collection) { library.sharedAlbums.append(info) }
         }
-        albums.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-
-        let smartSubtypes: [PHAssetCollectionSubtype] = [
-            .smartAlbumUserLibrary, .smartAlbumFavorites, .smartAlbumRecentlyAdded,
-            .smartAlbumSelfPortraits, .smartAlbumPanoramas, .smartAlbumScreenshots,
-        ]
-        for subtype in smartSubtypes {
-            let result = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil)
-            result.enumerateObjects { collection, _, _ in
-                if let info = self.albumInfo(for: collection, isSmart: true) { albums.append(info) }
-            }
-        }
-        return albums
+        library.sharedAlbums.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        return library
     }
 
-    private nonisolated func albumInfo(for collection: PHAssetCollection, isSmart: Bool) -> AlbumInfo? {
+    /// Walks a level of the user's album/folder hierarchy, recursing into folders.
+    /// Empty albums, and folders with nothing to show, are left out.
+    private nonisolated func nodes(in collections: PHFetchResult<PHCollection>) -> [AlbumNode] {
+        var nodes: [AlbumNode] = []
+        collections.enumerateObjects { collection, _, _ in
+            if let album = collection as? PHAssetCollection, album.assetCollectionType == .album {
+                if let info = self.albumInfo(for: album) { nodes.append(.album(info)) }
+            } else if let list = collection as? PHCollectionList, list.collectionListType == .folder {
+                let children = self.nodes(in: PHCollection.fetchCollections(in: list, options: nil))
+                if !children.isEmpty {
+                    let folder = AlbumFolder(id: list.localIdentifier, title: list.localizedTitle ?? "Untitled Folder", children: children)
+                    nodes.append(.folder(folder))
+                }
+            }
+        }
+        return nodes
+    }
+
+    private nonisolated func albumInfo(for collection: PHAssetCollection) -> AlbumInfo? {
         let assets = self.assets(in: collection)
         guard assets.count > 0 else { return nil }
         return AlbumInfo(
             id: collection.localIdentifier,
             title: collection.localizedTitle ?? "Untitled Album",
             photoCount: assets.count,
-            keyAsset: coverAsset(in: collection, assets: assets),
-            isSmartAlbum: isSmart
+            keyAsset: coverAsset(in: collection, assets: assets)
         )
     }
 
