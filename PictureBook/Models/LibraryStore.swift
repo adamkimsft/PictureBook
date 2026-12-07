@@ -61,6 +61,13 @@ final class LibraryStore {
         update(bookID) { $0.lastViewedAssetID = assetID }
     }
 
+    // MARK: Zoom
+
+    func setZoom(_ zoom: ZoomState?, for bookID: String) {
+        guard book(withID: bookID)?.zoom != zoom else { return }
+        update(bookID) { $0.zoom = zoom }
+    }
+
     // MARK: Bookmarks
 
     func toggleBookmark(_ assetID: String, in bookID: String) {

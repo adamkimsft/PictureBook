@@ -50,6 +50,21 @@ final class PageViewController: UIViewController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    /// The photo currently shown on the page, if it has loaded.
+    var displayedImage: UIImage? {
+        guard asset != nil, imageView.contentMode == .scaleAspectFit else { return nil } // not the error icon
+        return imageView.image
+    }
+
+    /// Where the photo itself (not the surrounding paper) appears, in `target`'s coordinates.
+    func photoFrame(in target: UIView) -> CGRect {
+        guard let asset, asset.pixelWidth > 0, asset.pixelHeight > 0 else { return .zero }
+        let box = imageView.bounds
+        let size = CGSize(width: asset.pixelWidth, height: asset.pixelHeight).aspectFit(in: box.size)
+        let rect = CGRect(x: box.midX - size.width / 2, y: box.midY - size.height / 2, width: size.width, height: size.height)
+        return imageView.convert(rect, to: target)
+    }
+
     // MARK: Lifecycle
 
     override func viewDidLoad() {

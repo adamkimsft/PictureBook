@@ -14,6 +14,18 @@ struct BookRecord: Codable, Identifiable, Hashable {
     var lastViewedAssetID: String?
     var bookmarks: [Bookmark]
     var dateAdded: Date
+    /// How far the reader is zoomed into this book's pages; `nil` when not zoomed.
+    var zoom: ZoomState? = nil
+}
+
+/// A zoomed-in view of a page. Saved per book and applied to every page of that book,
+/// so pages that share a layout (scans, for example) stay framed the same way as you turn them.
+struct ZoomState: Codable, Hashable {
+    /// Magnification relative to the photo fitting the whole reader area (1 = fits).
+    var scale: Double
+    /// The point of the photo at the center of the view, as fractions (0–1) of its width and height.
+    var centerX: Double
+    var centerY: Double
 }
 
 struct Bookmark: Codable, Identifiable, Hashable {

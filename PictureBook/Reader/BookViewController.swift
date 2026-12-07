@@ -6,12 +6,27 @@ import Photos
 ///
 /// The spine location of a `UIPageViewController` is fixed when it is created, so changing
 /// layout rebuilds the page controller while keeping the reader on the same photo.
+///
+/// Pinching a page zooms in: the photo is shown in a `ZoomedPageView` that fills this whole
+/// view (hiding the book) until the reader zooms back out.
 final class BookViewController: UIViewController, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
     private(set) var content: BookContent
     private let imageManager: PHImageManager
 
     /// Called with the indices of the photos currently on screen (one or two).
     var onVisiblePagesChange: (([Int]) -> Void)?
+
+    /// Called when the reader zooms, pans, or leaves zoom (`nil`), so the state can be saved.
+    var onZoomChange: ((ZoomState?) -> Void)?
+
+    private var zoomView: ZoomedPageView?
+    /// The page shown while zoomed.
+    private var zoomIndex = 0
+    /// The zoom applied to every page while zoomed; also restored when the book reopens.
+    private var zoomState: ZoomState?
+    private var pinchGesture: UIPinchGestureRecognizer?
+    /// While pinching into a page: the photo point under the fingers and the photo's width on the page.
+    private var pinchEntry: (unitPoint: CGPoint, pageWidth: CGFloat)?
 
     var layoutMode: LayoutMode = .automatic {
         didSet { if oldValue != layoutMode { rebuildIfNeeded(force: false) } }
@@ -32,10 +47,11 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
     /// The photo the reader is "on". In a spread, this is the left-hand page after a turn.
     private var anchorIndex: Int
 
-    init(content: BookContent, startIndex: Int, imageManager: PHImageManager) {
+    init(content: BookContent, startIndex: Int, initialZoom: ZoomState?, imageManager: PHImageManager) {
         self.content = content
         self.imageManager = imageManager
         self.anchorIndex = max(0, min(startIndex, content.count - 1))
+        self.zoomState = initialZoom
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -45,6 +61,9 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        view.addGestureRecognizer(pinch)
+        pinchGesture = pinch
     }
 
     override func viewDidLayoutSubviews() {
@@ -58,6 +77,16 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
     func go(to index: Int, animated: Bool) {
         guard content.count > 0, let pageController else { return }
         let target = max(0, min(index, content.count - 1))
+        if let zoomView {
+            // Stay zoomed, showing the new page with the same zoom.
+            guard target != zoomIndex, let asset = content.asset(at: target) else { return }
+            let direction: ZoomedPageView.Direction = target > zoomIndex ? .next : .previous
+            zoomIndex = target
+            anchorIndex = target
+            zoomView.show(asset: asset, pageNumber: target + 1, placeholder: nil, state: zoomState, transition: animated ? direction : nil)
+            notifyVisiblePages()
+            return
+        }
         let currentFirst = visiblePages.first?.pageIndex ?? anchorIndex
         let targetFirst = isSpread ? target - target % 2 : target
         anchorIndex = targetFirst
@@ -71,11 +100,23 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
 
     func replaceContent(_ newContent: BookContent) {
         guard newContent !== content else { return }
-        let currentAssetID = content.assetID(at: anchorIndex)
+        let currentAssetID = content.assetID(at: zoomView != nil ? zoomIndex : anchorIndex)
         content = newContent
         anchorIndex = currentAssetID.flatMap { newContent.index(ofAssetID: $0) }
             ?? max(0, min(anchorIndex, newContent.count - 1))
         rebuildIfNeeded(force: true)
+        if let zoomView {
+            // Keep zooming on the same photo if it's still in the album.
+            if let asset = newContent.asset(at: anchorIndex) {
+                zoomIndex = anchorIndex
+                if asset.localIdentifier != zoomView.asset?.localIdentifier {
+                    zoomView.show(asset: asset, pageNumber: zoomIndex + 1, placeholder: nil, state: zoomState)
+                }
+                notifyVisiblePages()
+            } else {
+                exitZoom(animated: false)
+            }
+        }
     }
 
     // MARK: Building
@@ -123,6 +164,15 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
             old.removeFromParent()
         }
         pageController = pvc
+
+        if let zoomView {
+            // Rebuilt (e.g. on rotation) while zoomed: keep the zoomed photo on top.
+            pvc.view.isHidden = true
+            view.bringSubviewToFront(zoomView)
+        } else if old == nil, let zoomState {
+            // First build: the book was zoomed when it was last closed.
+            enterZoom(at: anchorIndex, state: zoomState, placeholder: nil)
+        }
         applyLiveTextMode()
         notifyVisiblePages()
     }
@@ -160,6 +210,7 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
     private func applyLiveTextMode() {
         pageController?.gestureRecognizers.forEach { $0.isEnabled = !isLiveTextMode }
         visiblePages.forEach { $0.isLiveTextHighlighted = isLiveTextMode }
+        zoomView?.isLiveTextHighlighted = isLiveTextMode
     }
 
     private func refreshBookmarks() {
@@ -169,11 +220,115 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
     }
 
     private func notifyVisiblePages() {
-        let indices = visiblePages.map(\.pageIndex).filter { $0 < content.count }
+        let indices = zoomView != nil ? [zoomIndex] : visiblePages.map(\.pageIndex).filter { $0 < content.count }
         // Deliver asynchronously so SwiftUI state isn't modified during a view update.
         DispatchQueue.main.async { [weak self] in
             self?.onVisiblePagesChange?(indices)
         }
+    }
+
+    // MARK: Zoom
+
+    /// Pinching a page zooms into it, growing the photo smoothly from its size on the page.
+    @objc private func handlePinch(_ pinch: UIPinchGestureRecognizer) {
+        let location = pinch.location(in: view)
+        switch pinch.state {
+        case .began:
+            guard zoomView == nil, pinch.scale > 1,
+                  let page = visiblePages.first(where: { $0.view.convert($0.view.bounds, to: view).contains(location) }),
+                  page.asset != nil else {
+                return
+            }
+            let frame = page.photoFrame(in: view)
+            guard frame.width > 0, frame.height > 0 else { return }
+            // Stop the page curl from reacting to the same touches.
+            pageController?.gestureRecognizers.forEach { $0.isEnabled = false }
+            pinchEntry = (
+                CGPoint(x: min(max((location.x - frame.minX) / frame.width, 0), 1),
+                        y: min(max((location.y - frame.minY) / frame.height, 0), 1)),
+                frame.width
+            )
+            enterZoom(at: page.pageIndex, state: nil, placeholder: page.displayedImage)
+            zoomView?.allowsZoomBelowFit = true
+            zoomView?.alpha = 0
+            fallthrough
+        case .changed:
+            guard let entry = pinchEntry, let zoomView else { return }
+            let fitWidth = zoomView.fitSize.width
+            guard fitWidth > 0 else { return }
+            let scale = entry.pageWidth * pinch.scale / fitWidth
+            zoomView.setZoom(scale, keeping: entry.unitPoint, at: location)
+            // Fade the full-area view in as the photo grows past its size on the page.
+            zoomView.alpha = min(1, max(0, (pinch.scale - 1) * 4))
+        case .ended, .cancelled, .failed:
+            guard pinchEntry != nil, let zoomView else { return }
+            pinchEntry = nil
+            if pinch.state != .ended || zoomView.zoomScale < 1 {
+                // Didn't pinch far enough to fill the reader: go back to the book.
+                exitZoom(animated: true)
+            } else {
+                UIView.animate(withDuration: 0.15) { zoomView.alpha = 1 }
+                zoomView.settleAfterEntry()
+                pinchGesture?.isEnabled = false
+                applyLiveTextMode()
+            }
+        default:
+            break
+        }
+    }
+
+    private func enterZoom(at index: Int, state: ZoomState?, placeholder: UIImage?) {
+        guard zoomView == nil, let asset = content.asset(at: index) else { return }
+        let zoomView = ZoomedPageView(imageManager: imageManager)
+        zoomView.frame = view.bounds
+        zoomView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        zoomView.onZoomChange = { [weak self] state in
+            self?.zoomState = state
+            self?.onZoomChange?(state)
+        }
+        zoomView.onRequestExit = { [weak self] in self?.exitZoom(animated: true) }
+        zoomView.onRequestTurn = { [weak self] direction in
+            guard let self else { return }
+            self.go(to: self.zoomIndex + (direction == .next ? 1 : -1), animated: true)
+        }
+        zoomView.isLiveTextHighlighted = isLiveTextMode
+        view.addSubview(zoomView)
+        self.zoomView = zoomView
+        zoomIndex = index
+        anchorIndex = index
+        zoomView.show(asset: asset, pageNumber: index + 1, placeholder: placeholder, state: state)
+        pageController?.view.isHidden = true
+        // From here the zoomed view handles pinches itself. During a pinch-to-enter, wait until
+        // it ends: disabling the recognizer now would cancel the pinch driving the zoom.
+        if pinchEntry == nil { pinchGesture?.isEnabled = false }
+        notifyVisiblePages()
+    }
+
+    private func exitZoom(animated: Bool) {
+        guard let zoomView else { return }
+        self.zoomView = nil
+        pinchEntry = nil
+        zoomState = nil
+        onZoomChange?(nil)
+
+        // Return the book to the page that was zoomed.
+        if let pageController {
+            let shown = visiblePages.map(\.pageIndex)
+            if !shown.contains(zoomIndex) {
+                anchorIndex = zoomIndex
+                pageController.setViewControllers(pages(forAnchor: zoomIndex), direction: .forward, animated: false, completion: nil)
+            }
+            pageController.view.isHidden = false
+        }
+        pinchGesture?.isEnabled = true
+        applyLiveTextMode()
+        notifyVisiblePages()
+
+        UIView.animate(withDuration: animated ? 0.2 : 0, animations: {
+            zoomView.alpha = 0
+        }, completion: { _ in
+            zoomView.removeFromSuperview()
+        })
     }
 
     // MARK: UIPageViewControllerDataSource

@@ -13,12 +13,15 @@ struct JumpRequest: Equatable {
 struct BookReader: UIViewControllerRepresentable {
     let content: BookContent
     let startIndex: Int
+    /// The zoom to restore when the book opens. Only read when the reader is created.
+    let initialZoom: ZoomState?
     let layoutMode: LayoutMode
     let isLiveTextMode: Bool
     let bookmarkedAssetIDs: Set<String>
     let jumpRequest: JumpRequest?
     let imageManager: PHImageManager
     let onVisiblePagesChange: ([Int]) -> Void
+    let onZoomChange: (ZoomState?) -> Void
 
     final class Coordinator {
         var lastJumpID: UUID?
@@ -27,7 +30,7 @@ struct BookReader: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIViewController(context: Context) -> BookViewController {
-        let controller = BookViewController(content: content, startIndex: startIndex, imageManager: imageManager)
+        let controller = BookViewController(content: content, startIndex: startIndex, initialZoom: initialZoom, imageManager: imageManager)
         context.coordinator.lastJumpID = jumpRequest?.id
         configure(controller)
         return controller
@@ -44,6 +47,7 @@ struct BookReader: UIViewControllerRepresentable {
 
     private func configure(_ controller: BookViewController) {
         controller.onVisiblePagesChange = onVisiblePagesChange
+        controller.onZoomChange = onZoomChange
         controller.layoutMode = layoutMode
         controller.isLiveTextMode = isLiveTextMode
         controller.bookmarkedAssetIDs = bookmarkedAssetIDs

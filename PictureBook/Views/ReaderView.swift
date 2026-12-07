@@ -13,6 +13,7 @@ struct ReaderView: View {
     @State private var content: BookContent?
     @State private var isUnavailable = false
     @State private var startIndex = 0
+    @State private var initialZoom: ZoomState?
     @State private var visiblePages: [Int] = []
     @State private var isLiveTextMode = false
     @State private var showingBookmarks = false
@@ -59,14 +60,19 @@ struct ReaderView: View {
                 BookReader(
                     content: content,
                     startIndex: startIndex,
+                    initialZoom: initialZoom,
                     layoutMode: layoutMode,
                     isLiveTextMode: isLiveTextMode,
                     bookmarkedAssetIDs: store.bookmarkedIDs(in: bookID),
                     jumpRequest: jumpRequest,
-                    imageManager: photos.imageManager
-                ) { pages in
-                    visiblePages = pages
-                }
+                    imageManager: photos.imageManager,
+                    onVisiblePagesChange: { pages in
+                        visiblePages = pages
+                    },
+                    onZoomChange: { zoom in
+                        store.setZoom(zoom, for: bookID)
+                    }
+                )
             }
         } else {
             ProgressView()
@@ -211,11 +217,12 @@ struct ReaderView: View {
             return
         }
         let loaded = BookContent(collection: collection, assets: photos.assets(in: collection))
-        // Reopen the book where the reader left off.
+        // Reopen the book where the reader left off, zoomed in as they left it.
         if let lastID = store.book(withID: bookID)?.lastViewedAssetID, let index = loaded.index(ofAssetID: lastID) {
             startIndex = index
             scrubValue = Double(index)
         }
+        initialZoom = store.book(withID: bookID)?.zoom
         store.updateTitle(loaded.title, for: bookID)
         content = loaded
     }
