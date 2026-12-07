@@ -4,6 +4,8 @@ import Photos
 /// Loads and shows a photo thumbnail sized to the space it's given.
 struct AssetThumbnail: View {
     let asset: PHAsset?
+    /// For book covers: if the photo is an open book's two-page spread, show only the left page.
+    var showsLeftPageOfSpread = false
 
     @Environment(PhotoLibraryService.self) private var photos
     @Environment(\.displayScale) private var displayScale
@@ -43,7 +45,7 @@ struct AssetThumbnail: View {
         let target = CGSize(width: size.width * displayScale, height: size.height * displayScale)
         // Show a quick low-quality image first, then sharpen when the full-quality one arrives.
         for await next in photos.thumbnails(for: asset, targetSize: target) {
-            image = next
+            image = showsLeftPageOfSpread ? next.leftPageIfSpread() : next
         }
     }
 }
