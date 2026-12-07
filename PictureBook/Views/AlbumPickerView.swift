@@ -14,7 +14,7 @@ struct AlbumPickerView: View {
 
     var body: some View {
         NavigationStack {
-            AlbumListView(nodes: library.myAlbums, sharedAlbums: library.sharedAlbums, showsSectionHeaders: true, selection: $selection)
+            AlbumListView(nodes: library.myAlbums, showsSectionHeader: true, selection: $selection)
                 .overlay {
                     if !isLoaded {
                         ProgressView()
@@ -59,8 +59,7 @@ struct AlbumPickerView: View {
 /// One level of the album hierarchy: albums are selectable, folders open into their own list.
 private struct AlbumListView: View {
     let nodes: [AlbumNode]
-    var sharedAlbums: [AlbumInfo] = []
-    var showsSectionHeaders = false
+    var showsSectionHeader = false
     @Binding var selection: Set<String>
 
     var body: some View {
@@ -78,36 +77,37 @@ private struct AlbumListView: View {
                         }
                     }
                 } header: {
-                    if showsSectionHeaders { Text("My Albums") }
-                }
-            }
-            if !sharedAlbums.isEmpty {
-                Section("Shared Albums") {
-                    ForEach(sharedAlbums) { AlbumRow(album: $0, selection: $selection) }
+                    if showsSectionHeader { Text("My Albums") }
                 }
             }
         }
     }
 }
 
+/// An album the user can select. Its photo count and cover load when the row appears
+/// (or come straight from the cache), so the list itself can show immediately.
 private struct AlbumRow: View {
     let album: AlbumInfo
     @Binding var selection: Set<String>
     @Environment(LibraryStore.self) private var store
+    @Environment(PhotoLibraryService.self) private var photos
+    @State private var loadedDetails: AlbumDetails?
 
     var body: some View {
+        let details = loadedDetails ?? photos.cachedDetails(for: album.id)
         let alreadyAdded = store.contains(albumID: album.id)
+        let hasNoPhotos = details?.photoCount == 0
         let isSelected = selection.contains(album.id)
         Button {
             if isSelected { selection.remove(album.id) } else { selection.insert(album.id) }
         } label: {
             HStack(spacing: 14) {
-                AssetThumbnail(asset: album.keyAsset)
+                AssetThumbnail(asset: details?.keyAsset)
                     .frame(width: 56, height: 56)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(album.title).foregroundStyle(.primary)
-                    Text(alreadyAdded ? "On your bookshelf" : "\(album.photoCount) photos")
+                    Text(album.title).foregroundStyle(hasNoPhotos ? .secondary : .primary)
+                    Text(subtitle(details: details, alreadyAdded: alreadyAdded))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -119,8 +119,22 @@ private struct AlbumRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(alreadyAdded)
+        .disabled(alreadyAdded || hasNoPhotos)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        // Reloads after photo library changes; unchanged albums are served from the cache.
+        .task(id: photos.changeCount) {
+            loadedDetails = await photos.details(for: album)
+        }
+    }
+
+    private func subtitle(details: AlbumDetails?, alreadyAdded: Bool) -> String {
+        if alreadyAdded { return "On your bookshelf" }
+        guard let details else { return " " } // keeps the row height steady while loading
+        switch details.photoCount {
+        case 0: return "No photos"
+        case 1: return "1 photo"
+        default: return "\(details.photoCount) photos"
+        }
     }
 }
 

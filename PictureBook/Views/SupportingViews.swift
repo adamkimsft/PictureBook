@@ -41,7 +41,10 @@ struct AssetThumbnail: View {
             return
         }
         let target = CGSize(width: size.width * displayScale, height: size.height * displayScale)
-        image = await photos.thumbnail(for: asset, targetSize: target)
+        // Show a quick low-quality image first, then sharpen when the full-quality one arrives.
+        for await next in photos.thumbnails(for: asset, targetSize: target) {
+            image = next
+        }
     }
 }
 

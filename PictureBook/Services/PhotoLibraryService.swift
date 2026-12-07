@@ -13,6 +13,9 @@ final class PhotoLibraryService: NSObject, PHPhotoLibraryChangeObserver {
     @ObservationIgnored private(set) var lastChange: PHChange?
     @ObservationIgnored private var isObserving = false
     @ObservationIgnored let imageManager = PHCachingImageManager()
+    /// Photo counts and covers for albums shown in the picker, keyed by album ID.
+    /// Kept for the life of the app; entries are dropped when their album changes.
+    @ObservationIgnored private var albumDetailsCache: [String: CachedAlbumDetails] = [:]
 
     override init() {
         super.init()
@@ -45,6 +48,11 @@ final class PhotoLibraryService: NSObject, PHPhotoLibraryChangeObserver {
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
         Task { @MainActor in
+            // Forget cached details only for albums whose photos or metadata changed.
+            self.albumDetailsCache = self.albumDetailsCache.filter { _, entry in
+                changeInstance.changeDetails(for: entry.assets) == nil
+                    && changeInstance.changeDetails(for: entry.collection) == nil
+            }
             self.lastChange = changeInstance
             self.changeCount &+= 1
         }
@@ -53,45 +61,40 @@ final class PhotoLibraryService: NSObject, PHPhotoLibraryChangeObserver {
     // MARK: Albums
 
     /// The albums the user can turn into books, organized like the Photos app: their own albums
-    /// and folders in the order they arranged them, plus shared albums. Smart albums are excluded.
-    /// Runs on a background thread: counting the photos in every album hits the Photos
-    /// database once or twice per album, which is too slow for the main thread.
+    /// and folders in the order they arranged them. Smart albums and shared albums are excluded.
+    /// Only reads the album/folder structure, which is fast; each row loads its own
+    /// photo count and cover through `details(for:)` when it appears.
     @concurrent
     nonisolated func fetchAlbums() async -> AlbumLibrary {
         let start = Date.now
-        let stats = AlbumScanStats()
         var library = AlbumLibrary()
-        library.myAlbums = nodes(in: PHCollection.fetchTopLevelUserCollections(with: nil), stats: stats)
+        library.myAlbums = nodes(in: PHCollection.fetchTopLevelUserCollections(with: nil))
 
-        let shared = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumCloudShared, options: nil)
-        shared.enumerateObjects { collection, _, _ in
-            if let info = self.albumInfo(for: collection, stats: stats) { library.sharedAlbums.append(info) }
+        func folderCount(_ nodes: [AlbumNode]) -> Int {
+            nodes.reduce(0) { count, node in
+                guard case .folder(let folder) = node else { return count }
+                return count + 1 + folderCount(folder.children)
+            }
         }
-        library.sharedAlbums.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-
         let elapsed = Date.now.timeIntervalSince(start).formatted(.number.precision(.fractionLength(2)))
         AppLog.log("""
             Choose Albums loaded in \(elapsed)s
-            Folders: \(stats.folders)
-            Albums: \(stats.albums) (\(shared.count) shared)
-            Without photos: \(stats.videoOnly + stats.empty) (\(stats.empty) empty, \(stats.videoOnly) videos only)
+            Folders: \(folderCount(library.myAlbums))
+            Albums: \(library.allAlbums.count)
             """)
-        if !stats.titlesWithoutPhotos.isEmpty {
-            AppLog.log("Albums without photos: " + stats.titlesWithoutPhotos.joined(separator: ", "))
-        }
         return library
     }
 
     /// Walks a level of the user's album/folder hierarchy, recursing into folders.
-    /// Empty albums, and folders with nothing to show, are left out.
-    private nonisolated func nodes(in collections: PHFetchResult<PHCollection>, stats: AlbumScanStats) -> [AlbumNode] {
+    /// Folders without any albums are left out.
+    private nonisolated func nodes(in collections: PHFetchResult<PHCollection>) -> [AlbumNode] {
         var nodes: [AlbumNode] = []
         collections.enumerateObjects { collection, _, _ in
-            if let album = collection as? PHAssetCollection, album.assetCollectionType == .album {
-                if let info = self.albumInfo(for: album, stats: stats) { nodes.append(.album(info)) }
+            if let album = collection as? PHAssetCollection, album.assetCollectionType == .album,
+               album.assetCollectionSubtype != .albumCloudShared {
+                nodes.append(.album(self.albumInfo(for: album)))
             } else if let list = collection as? PHCollectionList, list.collectionListType == .folder {
-                stats.folders += 1
-                let children = self.nodes(in: PHCollection.fetchCollections(in: list, options: nil), stats: stats)
+                let children = self.nodes(in: PHCollection.fetchCollections(in: list, options: nil))
                 if !children.isEmpty {
                     let folder = AlbumFolder(id: list.localIdentifier, title: list.localizedTitle ?? "Untitled Folder", children: children)
                     nodes.append(.folder(folder))
@@ -101,24 +104,39 @@ final class PhotoLibraryService: NSObject, PHPhotoLibraryChangeObserver {
         return nodes
     }
 
-    private nonisolated func albumInfo(for collection: PHAssetCollection, stats: AlbumScanStats) -> AlbumInfo? {
-        stats.albums += 1
-        let assets = self.assets(in: collection)
-        guard assets.count > 0 else {
-            // Diagnostics only: tell albums with no items apart from ones holding only videos.
-            if collection.estimatedAssetCount == 0 || PHAsset.fetchAssets(in: collection, options: nil).count == 0 {
-                stats.empty += 1
-            } else {
-                stats.videoOnly += 1
-            }
-            stats.titlesWithoutPhotos.append(collection.localizedTitle ?? "Untitled Album")
-            return nil
+    private nonisolated func albumInfo(for collection: PHAssetCollection) -> AlbumInfo {
+        AlbumInfo(id: collection.localIdentifier, title: collection.localizedTitle ?? "Untitled Album", collection: collection)
+    }
+
+    /// Details already loaded for an album, if any. Lets rows show cached values immediately.
+    func cachedDetails(for albumID: String) -> AlbumDetails? {
+        albumDetailsCache[albumID]?.details
+    }
+
+    /// An album's photo count and cover. Loaded off the main thread the first time,
+    /// then served from the cache until the album changes.
+    func details(for album: AlbumInfo) async -> AlbumDetails {
+        if let cached = albumDetailsCache[album.id] { return cached.details }
+        let changeCountAtStart = changeCount
+        let entry = await loadDetails(for: album.collection)
+        // If the library changed mid-load, the result may already be stale, so don't keep it.
+        if changeCount == changeCountAtStart {
+            albumDetailsCache[album.id] = entry
         }
-        return AlbumInfo(
-            id: collection.localIdentifier,
-            title: collection.localizedTitle ?? "Untitled Album",
-            photoCount: assets.count,
-            keyAsset: coverAsset(in: collection, assets: assets)
+        if entry.details.photoCount == 0 {
+            AppLog.shared.add("Album without photos: \(album.title)")
+        }
+        return entry.details
+    }
+
+    @concurrent
+    private nonisolated func loadDetails(for collection: PHAssetCollection) async -> CachedAlbumDetails {
+        let assets = self.assets(in: collection)
+        let keyAsset = assets.count > 0 ? coverAsset(in: collection, assets: assets) : nil
+        return CachedAlbumDetails(
+            details: AlbumDetails(photoCount: assets.count, keyAsset: keyAsset),
+            assets: assets,
+            collection: collection
         )
     }
 
@@ -145,26 +163,33 @@ final class PhotoLibraryService: NSObject, PHPhotoLibraryChangeObserver {
 
     // MARK: Images
 
-    func thumbnail(for asset: PHAsset, targetSize: CGSize) async -> UIImage? {
+    /// Thumbnail images for an asset, best last: a quick low-quality image first when one is
+    /// available, then the full-quality one (which may need downloading from iCloud).
+    /// Ending the stream's iteration cancels the request.
+    func thumbnails(for asset: PHAsset, targetSize: CGSize) -> AsyncStream<UIImage> {
         let options = PHImageRequestOptions()
-        options.deliveryMode = .highQualityFormat // one callback only
+        options.deliveryMode = .opportunistic
         options.resizeMode = .fast
         options.isNetworkAccessAllowed = true
-        return await withCheckedContinuation { continuation in
-            imageManager.requestImage(for: asset, targetSize: targetSize, contentMode: .aspectFill, options: options) { image, _ in
-                continuation.resume(returning: image)
+        let manager = imageManager
+        return AsyncStream { continuation in
+            let requestID = manager.requestImage(for: asset, targetSize: targetSize, contentMode: .aspectFill, options: options) { image, info in
+                if let image { continuation.yield(image) }
+                // The final callback is the one not marked degraded (including failures and cancellation).
+                let isDegraded = info?[PHImageResultIsDegradedKey] as? Bool ?? false
+                if !isDegraded { continuation.finish() }
             }
+            continuation.onTermination = { _ in manager.cancelImageRequest(requestID) }
         }
     }
 }
 
-/// Counts gathered while loading the album picker, written to the diagnostic log.
-private final class AlbumScanStats {
-    var folders = 0
-    var albums = 0
-    var empty = 0
-    var videoOnly = 0
-    var titlesWithoutPhotos: [String] = []
+/// A cache entry for `AlbumDetails`, holding the fetch result and collection
+/// so photo library changes can be matched to the albums they affect.
+private struct CachedAlbumDetails {
+    let details: AlbumDetails
+    let assets: PHFetchResult<PHAsset>
+    let collection: PHAssetCollection
 }
 
 /// A snapshot of one album's photos, used as the pages of an open book.

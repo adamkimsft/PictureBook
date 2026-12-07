@@ -50,10 +50,16 @@ enum LayoutMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// An album as listed in the album picker.
+/// An album as listed in the album picker. Only cheap-to-read properties live here;
+/// the photo count and cover are loaded lazily as `AlbumDetails`.
 struct AlbumInfo: Identifiable {
     let id: String
     let title: String
+    let collection: PHAssetCollection
+}
+
+/// The slower-to-compute facts about an album, loaded per row and cached by `PhotoLibraryService`.
+struct AlbumDetails {
     let photoCount: Int
     let keyAsset: PHAsset?
 }
@@ -95,9 +101,7 @@ enum AlbumNode: Identifiable {
 struct AlbumLibrary {
     /// The user's albums and folders, in the order they arranged them in Photos.
     var myAlbums: [AlbumNode] = []
-    /// iCloud Shared Albums.
-    var sharedAlbums: [AlbumInfo] = []
 
-    var isEmpty: Bool { myAlbums.isEmpty && sharedAlbums.isEmpty }
-    var allAlbums: [AlbumInfo] { myAlbums.flatMap(\.allAlbums) + sharedAlbums }
+    var isEmpty: Bool { myAlbums.isEmpty }
+    var allAlbums: [AlbumInfo] { myAlbums.flatMap(\.allAlbums) }
 }
