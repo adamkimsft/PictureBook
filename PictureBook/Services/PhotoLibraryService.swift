@@ -161,6 +161,50 @@ final class PhotoLibraryService: NSObject, PHPhotoLibraryChangeObserver {
         return PHAsset.fetchKeyAssets(in: collection, options: options)?.firstObject ?? assets.firstObject
     }
 
+    // MARK: Editing albums
+
+    enum ReplacePhotoError: LocalizedError {
+        case albumNotEditable, newPhotoNotFound, originalNotInAlbum, alreadyInAlbum
+
+        var errorDescription: String? {
+            switch self {
+            case .albumNotEditable: "This album can't be changed."
+            case .newPhotoNotFound: "PictureBook couldn't access the photo you chose."
+            case .originalNotInAlbum: "The photo on this page is no longer in the album."
+            case .alreadyInAlbum: "That photo is already in this album."
+            }
+        }
+    }
+
+    /// Whether PictureBook can swap photos in this album (not true of smart or shared albums).
+    func canReplacePhotos(in collection: PHAssetCollection) -> Bool {
+        collection.canPerform(.addContent) && collection.canPerform(.removeContent)
+    }
+
+    /// Replaces a photo in an album with another photo from the library, in the same position.
+    /// The original is only removed from the album; it stays in the photo library.
+    func replacePhoto(_ oldAssetID: String, with newAssetID: String, in collection: PHAssetCollection) async throws {
+        guard canReplacePhotos(in: collection) else { throw ReplacePhotoError.albumNotEditable }
+        guard let newAsset = PHAsset.fetchAssets(withLocalIdentifiers: [newAssetID], options: nil).firstObject else {
+            throw ReplacePhotoError.newPhotoNotFound
+        }
+        // Every item in album order (videos included), since positions in the album count them.
+        let albumAssets = PHAsset.fetchAssets(in: collection, options: nil)
+        guard let oldAsset = PHAsset.fetchAssets(withLocalIdentifiers: [oldAssetID], options: nil).firstObject else {
+            throw ReplacePhotoError.originalNotInAlbum
+        }
+        let index = albumAssets.index(of: oldAsset)
+        guard index != NSNotFound else { throw ReplacePhotoError.originalNotInAlbum }
+        guard !albumAssets.contains(newAsset) else { throw ReplacePhotoError.alreadyInAlbum }
+
+        try await PHPhotoLibrary.shared().performChanges {
+            // Passing the fetch result makes the index valid even if the album changed meanwhile.
+            let request = PHAssetCollectionChangeRequest(for: collection, assets: albumAssets)
+            request?.replaceAssets(at: IndexSet(integer: index), withAssets: [newAsset] as NSArray)
+        }
+        AppLog.shared.add("Replaced a photo in \(collection.localizedTitle ?? "album") at position \(index + 1)")
+    }
+
     // MARK: Images
 
     /// Thumbnail images for an asset, best last: a quick low-quality image first when one is

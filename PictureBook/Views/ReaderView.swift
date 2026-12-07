@@ -1,5 +1,6 @@
 import SwiftUI
 import Photos
+import PhotosUI
 import VisionKit
 
 /// The open book: page-curl reader with bookmarks, Live Text, layout options and a page scrubber.
@@ -21,6 +22,13 @@ struct ReaderView: View {
     @State private var scrubValue: Double = 0
     @State private var isScrubbing = false
 
+    // Replacing a page's photo: pick the page, pick the new photo, confirm, then update the album.
+    @State private var pageToReplace: VisiblePage?
+    @State private var showingPhotoPicker = false
+    @State private var pickedPhoto: PhotosPickerItem?
+    @State private var pendingReplacement: PendingReplacement?
+    @State private var replaceError: String?
+
     var body: some View {
         readerContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -37,6 +45,28 @@ struct ReaderView: View {
                         jumpRequest = JumpRequest(index: index)
                     }
                 }
+            }
+            .photosPicker(isPresented: $showingPhotoPicker, selection: $pickedPhoto, matching: .images, photoLibrary: .shared())
+            .onChange(of: pickedPhoto) { _, item in photoPicked(item) }
+            .confirmationDialog(
+                "Replace Photo?",
+                isPresented: Binding(get: { pendingReplacement != nil }, set: { if !$0 { pendingReplacement = nil } }),
+                titleVisibility: .visible,
+                presenting: pendingReplacement
+            ) { replacement in
+                Button("Replace Photo", role: .destructive) {
+                    Task { await replacePhoto(replacement) }
+                }
+            } message: { replacement in
+                Text("Page \(replacement.page.index + 1) will show the photo you chose, in the same place in the “\(title)” album. The current photo is removed from the album but stays in your photo library.")
+            }
+            .alert(
+                "Couldn't Replace Photo",
+                isPresented: Binding(get: { replaceError != nil }, set: { if !$0 { replaceError = nil } })
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(replaceError ?? "")
             }
             .task { loadIfNeeded() }
             .onChange(of: photos.changeCount) { applyLibraryChange() }
@@ -116,6 +146,19 @@ struct ReaderView: View {
                     } label: {
                         Label("Go to First Page", systemImage: "backward.end")
                     }
+                    if photos.canReplacePhotos(in: content.collection) {
+                        Divider()
+                        let pages = visiblePageInfo
+                        ForEach(pages) { page in
+                            Button {
+                                pageToReplace = page
+                                showingPhotoPicker = true
+                            } label: {
+                                Label(pages.count > 1 ? "Replace Page \(page.index + 1) Photo…" : "Replace Photo…",
+                                      systemImage: "photo.badge.arrow.down")
+                            }
+                        }
+                    }
                 } label: {
                     Label("Options", systemImage: "ellipsis.circle")
                 }
@@ -127,6 +170,11 @@ struct ReaderView: View {
         let index: Int
         let assetID: String
         var id: Int { index }
+    }
+
+    private struct PendingReplacement {
+        let page: VisiblePage
+        let newAssetID: String
     }
 
     private var visiblePageInfo: [VisiblePage] {
@@ -255,6 +303,32 @@ struct ReaderView: View {
         guard let first = pages.first, let content, let assetID = content.assetID(at: first) else { return }
         store.setLastViewed(assetID, for: bookID)
         if !isScrubbing { scrubValue = Double(first) }
+    }
+
+    // MARK: Replacing a photo
+
+    private func photoPicked(_ item: PhotosPickerItem?) {
+        guard let item else { return }
+        pickedPhoto = nil // so picking the same photo again still registers
+        guard let page = pageToReplace else { return }
+        pageToReplace = nil
+        guard let newAssetID = item.itemIdentifier else {
+            replaceError = PhotoLibraryService.ReplacePhotoError.newPhotoNotFound.localizedDescription
+            return
+        }
+        guard newAssetID != page.assetID else { return } // picked the same photo: nothing to do
+        pendingReplacement = PendingReplacement(page: page, newAssetID: newAssetID)
+    }
+
+    private func replacePhoto(_ replacement: PendingReplacement) async {
+        guard let content else { return }
+        do {
+            try await photos.replacePhoto(replacement.page.assetID, with: replacement.newAssetID, in: content.collection)
+            // The reader picks up the new photo through the photo library change notification.
+            store.replaceAsset(replacement.page.assetID, with: replacement.newAssetID, in: bookID)
+        } catch {
+            replaceError = error.localizedDescription
+        }
     }
 
     private func applyLibraryChange() {

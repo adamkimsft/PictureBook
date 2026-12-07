@@ -61,6 +61,16 @@ final class LibraryStore {
         update(bookID) { $0.lastViewedAssetID = assetID }
     }
 
+    /// After a page's photo is replaced, moves its bookmark and reading position to the new photo.
+    func replaceAsset(_ oldAssetID: String, with newAssetID: String, in bookID: String) {
+        update(bookID) { book in
+            if book.lastViewedAssetID == oldAssetID { book.lastViewedAssetID = newAssetID }
+            if let index = book.bookmarks.firstIndex(where: { $0.assetID == oldAssetID }) {
+                book.bookmarks[index] = Bookmark(assetID: newAssetID, dateAdded: book.bookmarks[index].dateAdded)
+            }
+        }
+    }
+
     // MARK: Zoom
 
     func setZoom(_ zoom: ZoomState?, for bookID: String) {
