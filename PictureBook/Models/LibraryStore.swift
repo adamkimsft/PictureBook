@@ -1,0 +1,98 @@
+import Foundation
+import Observation
+
+/// Persists the bookshelf (which albums are books), bookmarks and reading position.
+@MainActor
+@Observable
+final class LibraryStore {
+    private(set) var books: [BookRecord] = []
+
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let storageKey = "PictureBook.books.v1"
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        load()
+    }
+
+    // MARK: Queries
+
+    func book(withID id: String) -> BookRecord? {
+        books.first { $0.id == id }
+    }
+
+    func contains(albumID: String) -> Bool {
+        books.contains { $0.albumID == albumID }
+    }
+
+    func bookmarkedIDs(in bookID: String) -> Set<String> {
+        Set(book(withID: bookID)?.bookmarks.map(\.assetID) ?? [])
+    }
+
+    func isBookmarked(_ assetID: String, in bookID: String) -> Bool {
+        book(withID: bookID)?.bookmarks.contains { $0.assetID == assetID } ?? false
+    }
+
+    // MARK: Shelf
+
+    func addBooks(from albums: [AlbumInfo]) {
+        let new = albums
+            .filter { !contains(albumID: $0.id) }
+            .map { BookRecord(albumID: $0.id, title: $0.title, lastViewedAssetID: nil, bookmarks: [], dateAdded: .now) }
+        guard !new.isEmpty else { return }
+        books.append(contentsOf: new)
+        save()
+    }
+
+    func removeBook(_ bookID: String) {
+        books.removeAll { $0.id == bookID }
+        save()
+    }
+
+    func updateTitle(_ title: String, for bookID: String) {
+        guard book(withID: bookID)?.title != title else { return }
+        update(bookID) { $0.title = title }
+    }
+
+    // MARK: Reading position
+
+    func setLastViewed(_ assetID: String, for bookID: String) {
+        guard book(withID: bookID)?.lastViewedAssetID != assetID else { return }
+        update(bookID) { $0.lastViewedAssetID = assetID }
+    }
+
+    // MARK: Bookmarks
+
+    func toggleBookmark(_ assetID: String, in bookID: String) {
+        update(bookID) { book in
+            if let index = book.bookmarks.firstIndex(where: { $0.assetID == assetID }) {
+                book.bookmarks.remove(at: index)
+            } else {
+                book.bookmarks.append(Bookmark(assetID: assetID, dateAdded: .now))
+            }
+        }
+    }
+
+    func removeBookmarks(_ assetIDs: [String], in bookID: String) {
+        let ids = Set(assetIDs)
+        update(bookID) { $0.bookmarks.removeAll { ids.contains($0.assetID) } }
+    }
+
+    // MARK: Persistence
+
+    private func update(_ bookID: String, _ mutate: (inout BookRecord) -> Void) {
+        guard let index = books.firstIndex(where: { $0.id == bookID }) else { return }
+        mutate(&books[index])
+        save()
+    }
+
+    private func load() {
+        guard let data = defaults.data(forKey: storageKey) else { return }
+        books = (try? JSONDecoder().decode([BookRecord].self, from: data)) ?? []
+    }
+
+    private func save() {
+        guard let data = try? JSONEncoder().encode(books) else { return }
+        defaults.set(data, forKey: storageKey)
+    }
+}

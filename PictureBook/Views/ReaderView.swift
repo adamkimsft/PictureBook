@@ -1,0 +1,240 @@
+import SwiftUI
+import Photos
+import VisionKit
+
+/// The open book: page-curl reader with bookmarks, Live Text, layout options and a page scrubber.
+struct ReaderView: View {
+    let bookID: String
+
+    @Environment(LibraryStore.self) private var store
+    @Environment(PhotoLibraryService.self) private var photos
+    @AppStorage("readerLayoutMode") private var layoutMode: LayoutMode = .automatic
+
+    @State private var content: BookContent?
+    @State private var isUnavailable = false
+    @State private var startIndex = 0
+    @State private var visiblePages: [Int] = []
+    @State private var isLiveTextMode = false
+    @State private var showingBookmarks = false
+    @State private var jumpRequest: JumpRequest?
+    @State private var scrubValue: Double = 0
+    @State private var isScrubbing = false
+
+    var body: some View {
+        readerContent
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.desk.ignoresSafeArea())
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { toolbarContent }
+            .safeAreaInset(edge: .bottom) { bottomBar }
+            .sheet(isPresented: $showingBookmarks) {
+                if let content {
+                    BookmarksView(bookID: bookID, content: content) { index in
+                        showingBookmarks = false
+                        isLiveTextMode = false
+                        jumpRequest = JumpRequest(index: index)
+                    }
+                }
+            }
+            .task { loadIfNeeded() }
+            .onChange(of: photos.changeCount) { applyLibraryChange() }
+            .onChange(of: visiblePages) { _, pages in pagesChanged(pages) }
+    }
+
+    // MARK: Content
+
+    @ViewBuilder
+    private var readerContent: some View {
+        if isUnavailable {
+            ContentUnavailableView(
+                "Album Unavailable",
+                systemImage: "photo.on.rectangle.angled",
+                description: Text("This album may have been deleted, or PictureBook no longer has access to it.")
+            )
+        } else if let content {
+            if content.count == 0 {
+                ContentUnavailableView("No Photos", systemImage: "photo", description: Text("This album doesn't contain any photos."))
+            } else {
+                BookReader(
+                    content: content,
+                    startIndex: startIndex,
+                    layoutMode: layoutMode,
+                    isLiveTextMode: isLiveTextMode,
+                    bookmarkedAssetIDs: store.bookmarkedIDs(in: bookID),
+                    jumpRequest: jumpRequest,
+                    imageManager: photos.imageManager
+                ) { pages in
+                    visiblePages = pages
+                }
+            }
+        } else {
+            ProgressView()
+        }
+    }
+
+    private var title: String {
+        content?.title ?? store.book(withID: bookID)?.title ?? ""
+    }
+
+    // MARK: Toolbar
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if let content, content.count > 0 {
+                Toggle(isOn: $isLiveTextMode) {
+                    Label("Live Text", systemImage: "text.viewfinder")
+                }
+                .toggleStyle(.button)
+                .disabled(!ImageAnalyzer.isSupported)
+                .help("Highlight and select text in the photos")
+
+                bookmarkControl
+
+                Menu {
+                    Picker("Page Layout", selection: $layoutMode) {
+                        ForEach(LayoutMode.allCases) { mode in
+                            Label(mode.title, systemImage: mode.symbol).tag(mode)
+                        }
+                    }
+                    Divider()
+                    Button {
+                        showingBookmarks = true
+                    } label: {
+                        Label("Bookmarks", systemImage: "list.bullet")
+                    }
+                    Button {
+                        isLiveTextMode = false
+                        jumpRequest = JumpRequest(index: 0)
+                    } label: {
+                        Label("Go to First Page", systemImage: "backward.end")
+                    }
+                } label: {
+                    Label("Options", systemImage: "ellipsis.circle")
+                }
+            }
+        }
+    }
+
+    private struct VisiblePage: Identifiable {
+        let index: Int
+        let assetID: String
+        var id: Int { index }
+    }
+
+    private var visiblePageInfo: [VisiblePage] {
+        guard let content else { return [] }
+        return visiblePages.compactMap { index in
+            content.assetID(at: index).map { VisiblePage(index: index, assetID: $0) }
+        }
+    }
+
+    /// One page on screen: a simple toggle. Two pages (spread): a menu to pick which page.
+    @ViewBuilder
+    private var bookmarkControl: some View {
+        let pages = visiblePageInfo
+        let marked = store.bookmarkedIDs(in: bookID)
+        if pages.count > 1 {
+            Menu {
+                ForEach(pages) { page in
+                    let isMarked = marked.contains(page.assetID)
+                    Button {
+                        store.toggleBookmark(page.assetID, in: bookID)
+                    } label: {
+                        Label(
+                            isMarked ? "Remove Bookmark from Page \(page.index + 1)" : "Bookmark Page \(page.index + 1)",
+                            systemImage: isMarked ? "bookmark.slash" : "bookmark"
+                        )
+                    }
+                }
+            } label: {
+                Label("Bookmark", systemImage: pages.contains { marked.contains($0.assetID) } ? "bookmark.fill" : "bookmark")
+            }
+        } else if let page = pages.first {
+            let isMarked = marked.contains(page.assetID)
+            Button {
+                store.toggleBookmark(page.assetID, in: bookID)
+            } label: {
+                Label(isMarked ? "Remove Bookmark" : "Add Bookmark", systemImage: isMarked ? "bookmark.fill" : "bookmark")
+            }
+        }
+    }
+
+    // MARK: Bottom bar
+
+    @ViewBuilder
+    private var bottomBar: some View {
+        if let content, content.count > 0 {
+            VStack(spacing: 8) {
+                if isLiveTextMode {
+                    Label("Live Text is on. Touch and hold text to select it. Page turning is paused.", systemImage: "text.viewfinder")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                HStack(spacing: 12) {
+                    if content.count > 1 {
+                        Slider(value: $scrubValue, in: 0...Double(content.count - 1), step: 1, onEditingChanged: { editing in
+                            isScrubbing = editing
+                            if !editing {
+                                jumpRequest = JumpRequest(index: Int(scrubValue.rounded()), animated: false)
+                            }
+                        })
+                        .disabled(isLiveTextMode)
+                        .accessibilityLabel("Page")
+                    }
+                    Text(pageLabel(total: content.count))
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            .background(.bar)
+        }
+    }
+
+    private func pageLabel(total: Int) -> String {
+        if isScrubbing { return "Page \(Int(scrubValue.rounded()) + 1) of \(total)" }
+        guard let first = visiblePages.first, let last = visiblePages.last else { return " " }
+        return first == last ? "Page \(first + 1) of \(total)" : "Pages \(first + 1)–\(last + 1) of \(total)"
+    }
+
+    // MARK: Loading & persistence
+
+    private func loadIfNeeded() {
+        guard content == nil, !isUnavailable else { return }
+        guard let collection = photos.collection(withID: bookID) else {
+            isUnavailable = true
+            return
+        }
+        let loaded = BookContent(collection: collection, assets: photos.assets(in: collection))
+        // Reopen the book where the reader left off.
+        if let lastID = store.book(withID: bookID)?.lastViewedAssetID, let index = loaded.index(ofAssetID: lastID) {
+            startIndex = index
+            scrubValue = Double(index)
+        }
+        store.updateTitle(loaded.title, for: bookID)
+        content = loaded
+    }
+
+    private func pagesChanged(_ pages: [Int]) {
+        guard let first = pages.first, let content, let assetID = content.assetID(at: first) else { return }
+        store.setLastViewed(assetID, for: bookID)
+        if !isScrubbing { scrubValue = Double(first) }
+    }
+
+    private func applyLibraryChange() {
+        guard let content, let change = photos.lastChange else { return }
+        if let details = change.changeDetails(for: content.collection), details.objectWasDeleted {
+            self.content = nil
+            isUnavailable = true
+            return
+        }
+        if let details = change.changeDetails(for: content.assets) {
+            self.content = BookContent(collection: content.collection, assets: details.fetchResultAfterChanges)
+        }
+    }
+}
