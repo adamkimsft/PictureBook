@@ -181,6 +181,14 @@ struct ReaderView: View {
                 }
                 HStack(spacing: 12) {
                     if content.count > 1 {
+                        Button {
+                            turnPage(by: -1)
+                        } label: {
+                            Label("Previous Page", systemImage: "chevron.backward")
+                                .labelStyle(.iconOnly)
+                        }
+                        .disabled(isLiveTextMode || (visiblePages.first ?? 0) <= 0)
+
                         Slider(value: $scrubValue, in: 0...Double(content.count - 1), step: 1, onEditingChanged: { editing in
                             isScrubbing = editing
                             if !editing {
@@ -189,6 +197,14 @@ struct ReaderView: View {
                         })
                         .disabled(isLiveTextMode)
                         .accessibilityLabel("Page")
+
+                        Button {
+                            turnPage(by: 1)
+                        } label: {
+                            Label("Next Page", systemImage: "chevron.forward")
+                                .labelStyle(.iconOnly)
+                        }
+                        .disabled(isLiveTextMode || (visiblePages.last ?? 0) >= content.count - 1)
                     }
                     Text(pageLabel(total: content.count))
                         .font(.footnote.monospacedDigit())
@@ -200,6 +216,14 @@ struct ReaderView: View {
             .padding(.vertical, 10)
             .background(.bar)
         }
+    }
+
+    /// Turns one page (or one spread) forward or back, with the page-curl animation.
+    /// Stepping from the last visible page also works for spreads and the zoomed view,
+    /// since the reader snaps the target to the spread containing it.
+    private func turnPage(by step: Int) {
+        guard let first = visiblePages.first, let last = visiblePages.last else { return }
+        jumpRequest = JumpRequest(index: step > 0 ? last + 1 : first - 1)
     }
 
     private func pageLabel(total: Int) -> String {
