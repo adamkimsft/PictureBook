@@ -17,6 +17,7 @@ struct BookReader: UIViewControllerRepresentable {
     let initialZoom: ZoomState?
     let layoutMode: LayoutMode
     let isLiveTextMode: Bool
+    let isTextFocusOn: Bool
     let bookmarkedAssetIDs: Set<String>
     let jumpRequest: JumpRequest?
     let imageManager: PHImageManager
@@ -50,6 +51,7 @@ struct BookReader: UIViewControllerRepresentable {
         controller.onZoomChange = onZoomChange
         controller.layoutMode = layoutMode
         controller.isLiveTextMode = isLiveTextMode
+        controller.isTextFocusOn = isTextFocusOn
         controller.bookmarkedAssetIDs = bookmarkedAssetIDs
     }
 }

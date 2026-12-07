@@ -16,6 +16,11 @@ struct BookRecord: Codable, Identifiable, Hashable {
     var dateAdded: Date
     /// How far the reader is zoomed into this book's pages; `nil` when not zoomed.
     var zoom: ZoomState? = nil
+    /// "Focus on Text": show only each page's text area, without the hands holding the book.
+    /// Optional so books saved before this setting existed still load (as off).
+    var textFocus: Bool? = nil
+
+    var isTextFocusOn: Bool { textFocus ?? false }
 }
 
 /// A zoomed-in view of a page. Saved per book and applied to every page of that book,

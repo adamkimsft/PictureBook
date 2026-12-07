@@ -93,6 +93,7 @@ struct ReaderView: View {
                     initialZoom: initialZoom,
                     layoutMode: layoutMode,
                     isLiveTextMode: isLiveTextMode,
+                    isTextFocusOn: store.book(withID: bookID)?.isTextFocusOn ?? false,
                     bookmarkedAssetIDs: store.bookmarkedIDs(in: bookID),
                     jumpRequest: jumpRequest,
                     imageManager: photos.imageManager,
@@ -133,6 +134,13 @@ struct ReaderView: View {
                         ForEach(LayoutMode.allCases) { mode in
                             Label(mode.title, systemImage: mode.symbol).tag(mode)
                         }
+                    }
+                    Toggle(isOn: Binding(
+                        get: { store.book(withID: bookID)?.isTextFocusOn ?? false },
+                        set: { store.setTextFocus($0, for: bookID) }
+                    )) {
+                        Label("Focus on Text", systemImage: "crop")
+                        Text("Hide hands and edges around the text")
                     }
                     Divider()
                     Button {

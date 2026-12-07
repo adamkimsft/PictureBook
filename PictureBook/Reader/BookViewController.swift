@@ -42,6 +42,11 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
         didSet { if oldValue != bookmarkedAssetIDs { refreshBookmarks() } }
     }
 
+    /// "Focus on Text": show only each page's text area, without the hands holding the book.
+    var isTextFocusOn = false {
+        didSet { if oldValue != isTextFocusOn { applyTextFocus() } }
+    }
+
     private var pageController: UIPageViewController?
     private var isSpread = false
     /// The photo the reader is "on". In a spread, this is the left-hand page after a turn.
@@ -190,7 +195,8 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
     private func makePage(_ index: Int) -> PageViewController {
         let side: PageSide = isSpread ? (index % 2 == 0 ? .left : .right) : .single
         let asset = content.asset(at: index) // nil for the blank page that ends an odd-length book
-        let page = PageViewController(pageIndex: index, asset: asset, side: side, pageCount: content.count, imageManager: imageManager)
+        let page = PageViewController(pageIndex: index, asset: asset, side: side, pageCount: content.count,
+                                      imageManager: imageManager, focusOnText: isTextFocusOn)
         page.isBookmarked = asset.map { bookmarkedAssetIDs.contains($0.localIdentifier) } ?? false
         page.isLiveTextHighlighted = isLiveTextMode
         return page
@@ -211,6 +217,15 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
         pageController?.gestureRecognizers.forEach { $0.isEnabled = !isLiveTextMode }
         visiblePages.forEach { $0.isLiveTextHighlighted = isLiveTextMode }
         zoomView?.isLiveTextHighlighted = isLiveTextMode
+    }
+
+    /// Pages are built with the setting, so rebuild them (and re-show the zoomed photo).
+    private func applyTextFocus() {
+        rebuildIfNeeded(force: true)
+        if let zoomView, let asset = content.asset(at: zoomIndex) {
+            zoomView.focusOnText = isTextFocusOn
+            zoomView.show(asset: asset, pageNumber: zoomIndex + 1, placeholder: nil, state: zoomState)
+        }
     }
 
     private func refreshBookmarks() {
@@ -292,6 +307,7 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
             self.go(to: self.zoomIndex + (direction == .next ? 1 : -1), animated: true)
         }
         zoomView.isLiveTextHighlighted = isLiveTextMode
+        zoomView.focusOnText = isTextFocusOn
         view.addSubview(zoomView)
         self.zoomView = zoomView
         zoomIndex = index

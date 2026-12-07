@@ -13,6 +13,8 @@ final class PageViewController: UIViewController {
     let side: PageSide
     private let pageCount: Int
     private let imageManager: PHImageManager
+    /// "Focus on Text": show only the page's text area, without the hands holding the book.
+    private let focusOnText: Bool
 
     /// Shows the red ribbon in the page's outer top corner.
     var isBookmarked = false {
@@ -35,15 +37,17 @@ final class PageViewController: UIViewController {
     private var hasFinalImage = false
     private var loadedTargetSize: CGSize = .zero
     private var analysisTask: Task<Void, Never>?
+    private var focusTask: Task<Void, Never>?
 
     private static let analyzer = ImageAnalyzer()
 
-    init(pageIndex: Int, asset: PHAsset?, side: PageSide, pageCount: Int, imageManager: PHImageManager) {
+    init(pageIndex: Int, asset: PHAsset?, side: PageSide, pageCount: Int, imageManager: PHImageManager, focusOnText: Bool = false) {
         self.pageIndex = pageIndex
         self.asset = asset
         self.side = side
         self.pageCount = pageCount
         self.imageManager = imageManager
+        self.focusOnText = focusOnText
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -60,7 +64,9 @@ final class PageViewController: UIViewController {
     func photoFrame(in target: UIView) -> CGRect {
         guard let asset, asset.pixelWidth > 0, asset.pixelHeight > 0 else { return .zero }
         let box = imageView.bounds
-        let size = CGSize(width: asset.pixelWidth, height: asset.pixelHeight).aspectFit(in: box.size)
+        // The shown image's shape, which differs from the photo's when Focus on Text crops it.
+        let shape = displayedImage?.size ?? CGSize(width: asset.pixelWidth, height: asset.pixelHeight)
+        let size = shape.aspectFit(in: box.size)
         let rect = CGRect(x: box.midX - size.width / 2, y: box.midY - size.height / 2, width: size.width, height: size.height)
         return imageView.convert(rect, to: target)
     }
@@ -104,6 +110,12 @@ final class PageViewController: UIViewController {
         }
         analysisTask?.cancel()
         analysisTask = nil
+        if focusTask != nil {
+            // The focused image never arrived; load again if the page comes back.
+            focusTask?.cancel()
+            focusTask = nil
+            hasFinalImage = false
+        }
     }
 
     // MARK: Setup
@@ -215,10 +227,12 @@ final class PageViewController: UIViewController {
         let size = imageView.bounds.size
         guard size.width > 1, size.height > 1 else { return }
 
-        let scale = view.window?.screen.scale ?? traitCollection.displayScale
+        // Focus on Text shows only part of the photo, so ask for more pixels to keep it sharp
+        // (and to give text detection enough detail).
+        let scale = (view.window?.screen.scale ?? traitCollection.displayScale) * (focusOnText ? 1.5 : 1)
         let target = CGSize(width: size.width * scale, height: size.height * scale)
         if hasFinalImage, target.width <= loadedTargetSize.width + 1, target.height <= loadedTargetSize.height + 1 {
-            if interaction?.analysis == nil, let image = imageView.image { analyze(image) }
+            if interaction?.analysis == nil, focusTask == nil, let image = imageView.image { analyze(image) }
             return
         }
 
@@ -242,23 +256,46 @@ final class PageViewController: UIViewController {
     private func handleImage(_ image: UIImage?, isDegraded: Bool, isCancelled: Bool, target: CGSize) {
         guard !isCancelled else { return }
         if let image {
-            imageView.image = image
-            interaction?.setContentsRectNeedsUpdate()
-            spinner.stopAnimating()
+            if !focusOnText {
+                show(image)
+            } else if isDegraded, let asset, let quick = TextFocusLoader.shared.quickFocusedImage(image, for: asset) {
+                // Already analyzed: show the cropped preview. (If not, keep waiting rather than
+                // show the whole photo, which would jump when the focused image arrives.)
+                show(quick)
+            }
         }
         guard !isDegraded else { return } // more (better) results are on the way
 
         requestID = PHInvalidImageRequestID
-        spinner.stopAnimating()
         if let image {
             hasFinalImage = true
             loadedTargetSize = target
-            analyze(image)
+            if focusOnText, let asset {
+                if imageView.image == nil { spinner.startAnimating() }
+                focusTask?.cancel()
+                focusTask = Task { [weak self] in
+                    let focused = await TextFocusLoader.shared.focusedImage(image, for: asset)
+                    guard !Task.isCancelled, let self else { return }
+                    self.focusTask = nil
+                    self.show(focused)
+                    self.analyze(focused)
+                }
+            } else {
+                spinner.stopAnimating()
+                analyze(image)
+            }
         } else if imageView.image == nil {
+            spinner.stopAnimating()
             imageView.image = UIImage(systemName: "exclamationmark.triangle")
             imageView.tintColor = .tertiaryLabel
             imageView.contentMode = .center
         }
+    }
+
+    private func show(_ image: UIImage) {
+        imageView.image = image
+        interaction?.setContentsRectNeedsUpdate()
+        spinner.stopAnimating()
     }
 
     // MARK: Live Text

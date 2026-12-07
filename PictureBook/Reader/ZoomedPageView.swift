@@ -17,6 +17,9 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
         didSet { updateHighlight() }
     }
 
+    /// "Focus on Text": show only the page's text area. Takes effect at the next `show(asset:…)`.
+    var focusOnText = false
+
     private(set) var asset: PHAsset?
     private let imageManager: PHImageManager
     private let scrollView = UIScrollView()
@@ -26,6 +29,7 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
     private var requestID = PHInvalidImageRequestID
     private var needsImageRequest = false
     private var analysisTask: Task<Void, Never>?
+    private var focusTask: Task<Void, Never>?
     /// Applied at the next layout, once the view has a size.
     private var pendingState: ZoomState?
     private var layoutSize: CGSize = .zero
@@ -135,7 +139,12 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
     /// The size of the photo when it fits the view (zoom scale 1).
     var fitSize: CGSize {
         guard let asset, asset.pixelWidth > 0, asset.pixelHeight > 0 else { return bounds.size }
-        return CGSize(width: asset.pixelWidth, height: asset.pixelHeight).aspectFit(in: bounds.size)
+        // With Focus on Text the photo is cropped, so use the shown image's shape (or the crop's,
+        // if it's known before the image arrives).
+        let shape = focusOnText
+            ? imageView.image?.size ?? TextFocusLoader.shared.focusedPixelSize(of: asset)
+            : CGSize(width: asset.pixelWidth, height: asset.pixelHeight)
+        return shape.aspectFit(in: bounds.size)
     }
 
     // MARK: Interactive entry
@@ -284,10 +293,17 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
         // Enough pixels to stay sharp when zoomed in, but no more than the original has.
         let screenScale = window?.screen.scale ?? traitCollection.displayScale
         let fit = fitSize
-        let target = CGSize(
-            width: min(CGFloat(asset.pixelWidth), fit.width * screenScale * 4),
-            height: min(CGFloat(asset.pixelHeight), fit.height * screenScale * 4)
-        )
+        var target = CGSize(width: fit.width * screenScale * 4, height: fit.height * screenScale * 4)
+        if focusOnText {
+            // Only the cropped part is shown, so scale up for it to get those pixels, but cap the
+            // size worked on: the margin cleanup holds a few full-size buffers in memory.
+            let focused = TextFocusLoader.shared.focusedPixelSize(of: asset)
+            target.width *= CGFloat(asset.pixelWidth) / max(focused.width, 1)
+            target.height *= CGFloat(asset.pixelHeight) / max(focused.height, 1)
+            let cap = 3000 / max(target.width, target.height)
+            if cap < 1 { target = CGSize(width: target.width * cap, height: target.height * cap) }
+        }
+        target = CGSize(width: min(CGFloat(asset.pixelWidth), target.width), height: min(CGFloat(asset.pixelHeight), target.height))
 
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
@@ -299,16 +315,53 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
             let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
             DispatchQueue.main.async {
                 guard let self, self.asset?.localIdentifier == assetID else { return }
+                if !isDegraded { self.requestID = PHInvalidImageRequestID }
+                guard let image else { return }
+                if self.focusOnText {
+                    self.handleForFocus(image, isDegraded: isDegraded, of: asset)
+                    return
+                }
                 // Keep the placeholder (often sharper) rather than a blurry first pass.
-                if let image, !(isDegraded && self.imageView.image != nil) {
+                if !(isDegraded && self.imageView.image != nil) {
                     self.imageView.image = image
                     self.interaction?.setContentsRectNeedsUpdate()
                 }
-                if !isDegraded {
-                    self.requestID = PHInvalidImageRequestID
-                    if let image { self.analyze(image) }
-                }
+                if !isDegraded { self.analyze(image) }
             }
+        }
+    }
+
+    /// With Focus on Text: crops (and cleans) each delivered image before showing it.
+    private func handleForFocus(_ image: UIImage, isDegraded: Bool, of asset: PHAsset) {
+        if isDegraded {
+            // Only a quick crop, and only if nothing better is showing yet.
+            if imageView.image == nil, let quick = TextFocusLoader.shared.quickFocusedImage(image, for: asset) {
+                showRefitting(quick)
+            }
+            return
+        }
+        focusTask?.cancel()
+        focusTask = Task { [weak self] in
+            let focused = await TextFocusLoader.shared.focusedImage(image, for: asset)
+            guard !Task.isCancelled, let self, self.asset?.localIdentifier == asset.localIdentifier else { return }
+            self.focusTask = nil
+            self.showRefitting(focused)
+            self.analyze(focused)
+        }
+    }
+
+    /// Shows an image, re-fitting the layout (keeping the zoom) if its shape differs from what's
+    /// laid out, as happens when a photo's crop wasn't known until its image arrived.
+    private func showRefitting(_ image: UIImage) {
+        let laidOut = imageView.bounds.size
+        imageView.image = image
+        interaction?.setContentsRectNeedsUpdate()
+        guard laidOut.width > 0, laidOut.height > 0, image.size.height > 0 else { return }
+        let change = abs(image.size.width / image.size.height - laidOut.width / laidOut.height) / (laidOut.width / laidOut.height)
+        if change > 0.01 {
+            pendingState = zoomState
+            layoutSize = .zero
+            setNeedsLayout()
         }
     }
 
@@ -319,6 +372,8 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
         }
         analysisTask?.cancel()
         analysisTask = nil
+        focusTask?.cancel()
+        focusTask = nil
     }
 
     // MARK: Live Text

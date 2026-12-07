@@ -71,6 +71,13 @@ final class LibraryStore {
         }
     }
 
+    // MARK: Focus on Text
+
+    func setTextFocus(_ isOn: Bool, for bookID: String) {
+        guard book(withID: bookID)?.isTextFocusOn != isOn else { return }
+        update(bookID) { $0.textFocus = isOn }
+    }
+
     // MARK: Zoom
 
     func setZoom(_ zoom: ZoomState?, for bookID: String) {
