@@ -58,26 +58,40 @@ final class PhotoLibraryService: NSObject, PHPhotoLibraryChangeObserver {
     /// database once or twice per album, which is too slow for the main thread.
     @concurrent
     nonisolated func fetchAlbums() async -> AlbumLibrary {
+        let start = Date.now
+        let stats = AlbumScanStats()
         var library = AlbumLibrary()
-        library.myAlbums = nodes(in: PHCollection.fetchTopLevelUserCollections(with: nil))
+        library.myAlbums = nodes(in: PHCollection.fetchTopLevelUserCollections(with: nil), stats: stats)
 
         let shared = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumCloudShared, options: nil)
         shared.enumerateObjects { collection, _, _ in
-            if let info = self.albumInfo(for: collection) { library.sharedAlbums.append(info) }
+            if let info = self.albumInfo(for: collection, stats: stats) { library.sharedAlbums.append(info) }
         }
         library.sharedAlbums.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+
+        let elapsed = Date.now.timeIntervalSince(start).formatted(.number.precision(.fractionLength(2)))
+        AppLog.log("""
+            Choose Albums loaded in \(elapsed)s
+            Folders: \(stats.folders)
+            Albums: \(stats.albums) (\(shared.count) shared)
+            Without photos: \(stats.videoOnly + stats.empty) (\(stats.empty) empty, \(stats.videoOnly) videos only)
+            """)
+        if !stats.titlesWithoutPhotos.isEmpty {
+            AppLog.log("Albums without photos: " + stats.titlesWithoutPhotos.joined(separator: ", "))
+        }
         return library
     }
 
     /// Walks a level of the user's album/folder hierarchy, recursing into folders.
     /// Empty albums, and folders with nothing to show, are left out.
-    private nonisolated func nodes(in collections: PHFetchResult<PHCollection>) -> [AlbumNode] {
+    private nonisolated func nodes(in collections: PHFetchResult<PHCollection>, stats: AlbumScanStats) -> [AlbumNode] {
         var nodes: [AlbumNode] = []
         collections.enumerateObjects { collection, _, _ in
             if let album = collection as? PHAssetCollection, album.assetCollectionType == .album {
-                if let info = self.albumInfo(for: album) { nodes.append(.album(info)) }
+                if let info = self.albumInfo(for: album, stats: stats) { nodes.append(.album(info)) }
             } else if let list = collection as? PHCollectionList, list.collectionListType == .folder {
-                let children = self.nodes(in: PHCollection.fetchCollections(in: list, options: nil))
+                stats.folders += 1
+                let children = self.nodes(in: PHCollection.fetchCollections(in: list, options: nil), stats: stats)
                 if !children.isEmpty {
                     let folder = AlbumFolder(id: list.localIdentifier, title: list.localizedTitle ?? "Untitled Folder", children: children)
                     nodes.append(.folder(folder))
@@ -87,9 +101,19 @@ final class PhotoLibraryService: NSObject, PHPhotoLibraryChangeObserver {
         return nodes
     }
 
-    private nonisolated func albumInfo(for collection: PHAssetCollection) -> AlbumInfo? {
+    private nonisolated func albumInfo(for collection: PHAssetCollection, stats: AlbumScanStats) -> AlbumInfo? {
+        stats.albums += 1
         let assets = self.assets(in: collection)
-        guard assets.count > 0 else { return nil }
+        guard assets.count > 0 else {
+            // Diagnostics only: tell albums with no items apart from ones holding only videos.
+            if collection.estimatedAssetCount == 0 || PHAsset.fetchAssets(in: collection, options: nil).count == 0 {
+                stats.empty += 1
+            } else {
+                stats.videoOnly += 1
+            }
+            stats.titlesWithoutPhotos.append(collection.localizedTitle ?? "Untitled Album")
+            return nil
+        }
         return AlbumInfo(
             id: collection.localIdentifier,
             title: collection.localizedTitle ?? "Untitled Album",
@@ -132,6 +156,15 @@ final class PhotoLibraryService: NSObject, PHPhotoLibraryChangeObserver {
             }
         }
     }
+}
+
+/// Counts gathered while loading the album picker, written to the diagnostic log.
+private final class AlbumScanStats {
+    var folders = 0
+    var albums = 0
+    var empty = 0
+    var videoOnly = 0
+    var titlesWithoutPhotos: [String] = []
 }
 
 /// A snapshot of one album's photos, used as the pages of an open book.

@@ -149,17 +149,25 @@ struct BookCoverView: View {
 }
 
 /// Small footer showing the app's version, read from the bundle (MARKETING_VERSION).
+/// Tapping it opens the diagnostic log.
 private struct AppVersionLabel: View {
+    @State private var showingLog = false
+
     private var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
     }
 
     var body: some View {
-        Text("Version \(version)")
+        Button("Version \(version)") { showingLog = true }
+            .buttonStyle(.plain)
             .font(.caption2)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity)
             .padding(.bottom, 8)
+            .accessibilityHint("Shows the diagnostic log")
+            .sheet(isPresented: $showingLog) {
+                LogView()
+            }
     }
 }
 
