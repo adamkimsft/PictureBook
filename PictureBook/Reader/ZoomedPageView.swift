@@ -171,6 +171,18 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
         onZoomChange?(zoomState)
     }
 
+    /// Moves to the mirror-image spot across the photo: same zoom, same height, and the same
+    /// distance from the opposite side edge. On a two-page spread that's the matching place on
+    /// the facing page. Doing it twice returns to where you were.
+    func mirrorHorizontally() {
+        let state = zoomState
+        let mirrored = ZoomState(scale: state.scale, centerX: 1 - state.centerX, centerY: state.centerY)
+        UIView.animate(withDuration: 0.3, delay: 0, options: .curveEaseInOut) {
+            self.apply(mirrored)
+        }
+        onZoomChange?(zoomState)
+    }
+
     // MARK: Layout
 
     override func layoutSubviews() {

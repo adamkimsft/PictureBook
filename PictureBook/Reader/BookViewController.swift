@@ -103,6 +103,11 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
         notifyVisiblePages()
     }
 
+    /// While zoomed: jumps to the mirror-image spot on the photo (see `ZoomedPageView.mirrorHorizontally`).
+    func mirrorZoom() {
+        zoomView?.mirrorHorizontally()
+    }
+
     func replaceContent(_ newContent: BookContent) {
         guard newContent !== content else { return }
         let currentAssetID = content.assetID(at: zoomView != nil ? zoomIndex : anchorIndex)

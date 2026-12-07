@@ -19,6 +19,7 @@ struct ReaderView: View {
     @State private var isLiveTextMode = false
     @State private var showingBookmarks = false
     @State private var jumpRequest: JumpRequest?
+    @State private var mirrorRequest: UUID?
     @State private var scrubValue: Double = 0
     @State private var isScrubbing = false
 
@@ -96,6 +97,7 @@ struct ReaderView: View {
                     isTextFocusOn: store.book(withID: bookID)?.isTextFocusOn ?? false,
                     bookmarkedAssetIDs: store.bookmarkedIDs(in: bookID),
                     jumpRequest: jumpRequest,
+                    mirrorRequest: mirrorRequest,
                     imageManager: photos.imageManager,
                     onVisiblePagesChange: { pages in
                         visiblePages = pages
@@ -261,6 +263,18 @@ struct ReaderView: View {
                                 .labelStyle(.iconOnly)
                         }
                         .disabled(isLiveTextMode || (visiblePages.last ?? 0) >= content.count - 1)
+                    }
+                    if content.count > 0 {
+                        // While zoomed: jump to the same spot on the facing page (mirrored across the photo).
+                        Button {
+                            mirrorRequest = UUID()
+                        } label: {
+                            Label("Mirror Zoom", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                                .labelStyle(.iconOnly)
+                        }
+                        .disabled(store.book(withID: bookID)?.zoom == nil)
+                        .help("Zoom into the same place on the facing page")
+                        .accessibilityHint("Moves the zoom to the same place on the other side of the photo")
                     }
                     Text(pageLabel(total: content.count))
                         .font(.footnote.monospacedDigit())

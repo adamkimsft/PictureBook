@@ -20,12 +20,15 @@ struct BookReader: UIViewControllerRepresentable {
     let isTextFocusOn: Bool
     let bookmarkedAssetIDs: Set<String>
     let jumpRequest: JumpRequest?
+    /// Changes each time the reader asks to mirror the zoom; the value itself doesn't matter.
+    let mirrorRequest: UUID?
     let imageManager: PHImageManager
     let onVisiblePagesChange: ([Int]) -> Void
     let onZoomChange: (ZoomState?) -> Void
 
     final class Coordinator {
         var lastJumpID: UUID?
+        var lastMirrorID: UUID?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -33,6 +36,7 @@ struct BookReader: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> BookViewController {
         let controller = BookViewController(content: content, startIndex: startIndex, initialZoom: initialZoom, imageManager: imageManager)
         context.coordinator.lastJumpID = jumpRequest?.id
+        context.coordinator.lastMirrorID = mirrorRequest
         configure(controller)
         return controller
     }
@@ -43,6 +47,10 @@ struct BookReader: UIViewControllerRepresentable {
         if let jumpRequest, jumpRequest.id != context.coordinator.lastJumpID {
             context.coordinator.lastJumpID = jumpRequest.id
             controller.go(to: jumpRequest.index, animated: jumpRequest.animated)
+        }
+        if let mirrorRequest, mirrorRequest != context.coordinator.lastMirrorID {
+            context.coordinator.lastMirrorID = mirrorRequest
+            controller.mirrorZoom()
         }
     }
 
