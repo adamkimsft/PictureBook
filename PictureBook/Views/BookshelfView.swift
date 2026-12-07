@@ -21,6 +21,9 @@ struct BookshelfView: View {
                         Button("Choose Albums") { showingPicker = true }
                             .buttonStyle(.borderedProminent)
                     }
+                    .safeAreaInset(edge: .bottom) {
+                        AppVersionLabel()
+                    }
                 } else {
                     ScrollView {
                         if photos.authorization == .limited {
@@ -43,6 +46,8 @@ struct BookshelfView: View {
                             }
                         }
                         .padding()
+
+                        AppVersionLabel()
                     }
                 }
             }
@@ -140,6 +145,21 @@ struct BookCoverView: View {
         if let title = collection.localizedTitle {
             store.updateTitle(title, for: book.id)
         }
+    }
+}
+
+/// Small footer showing the app's version, read from the bundle (MARKETING_VERSION).
+private struct AppVersionLabel: View {
+    private var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    }
+
+    var body: some View {
+        Text("Version \(version)")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 8)
     }
 }
 
