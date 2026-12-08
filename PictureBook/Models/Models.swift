@@ -19,8 +19,39 @@ struct BookRecord: Codable, Identifiable, Hashable {
     /// "Focus on Text": show only each page's text area, without the hands holding the book.
     /// Optional so books saved before this setting existed still load (as off).
     var textFocus: Bool? = nil
+    /// Translations the reader added on top of the text in this book's photos.
+    /// Optional (like the settings below) so books saved before this existed still load.
+    var notes: [TranslationNote]? = nil
+    /// Whether translation notes are hidden (they're shown by default).
+    var notesHidden: Bool? = nil
 
     var isTextFocusOn: Bool { textFocus ?? false }
+    var translationNotes: [TranslationNote] { notes ?? [] }
+    var showsNotes: Bool { !(notesHidden ?? false) }
+}
+
+/// A translation shown on a photo just above the text it translates.
+struct TranslationNote: Codable, Identifiable, Hashable {
+    var id = UUID()
+    /// `PHAsset.localIdentifier` of the photo the note is on.
+    let assetID: String
+    /// Where the translated text is: the first line of the selection, as fractions of the
+    /// full photo (top-left origin). Independent of cropping and zoom, so it always lines up.
+    let rect: CGRect
+    let sourceText: String
+    let translatedText: String
+    let dateAdded: Date
+    /// Collapsed to a small marker (tap it to show the translation again).
+    /// Optional so notes saved before this existed still load.
+    var isHidden: Bool? = nil
+
+    var isCollapsed: Bool { isHidden ?? false }
+}
+
+/// Something the reader did to a translation note on the page.
+enum NoteAction {
+    case delete(UUID)
+    case setHidden(UUID, Bool)
 }
 
 /// A zoomed-in view of a page. Saved per book and applied to every page of that book,

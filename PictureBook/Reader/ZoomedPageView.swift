@@ -30,6 +30,26 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
     private var needsImageRequest = false
     private var analysisTask: Task<Void, Never>?
     private var focusTask: Task<Void, Never>?
+
+    /// Translation notes on the shown photo. They're drawn inside the image view, so they zoom with it.
+    var notes: [TranslationNote] = [] {
+        didSet { notesOverlay.notes = notes; updateNotesRenderScale() }
+    }
+
+    var showsNotes = true {
+        didSet { notesOverlay.isHidden = !showsNotes }
+    }
+
+    /// Called when the Live Text selection changes.
+    var onSelectionChange: (() -> Void)?
+    /// Called when the reader hides, shows, or deletes a translation note.
+    var onNoteAction: ((NoteAction) -> Void)?
+
+    var hasTextSelection: Bool { interaction?.hasActiveTextSelection ?? false }
+
+    private let notesOverlay = NotesOverlayView()
+    private let touchRecorder = TouchRecorder(target: nil, action: nil)
+
     /// Applied at the next layout, once the view has a size.
     private var pendingState: ZoomState?
     private var layoutSize: CGSize = .zero
@@ -65,9 +85,15 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
         if ImageAnalyzer.isSupported {
             let interaction = ImageAnalysisInteraction()
             interaction.preferredInteractionTypes = .automatic
+            interaction.delegate = self
             imageView.addInteraction(interaction)
             self.interaction = interaction
         }
+
+        notesOverlay.frame = imageView.bounds
+        notesOverlay.onAction = { [weak self] action in self?.onNoteAction?(action) }
+        imageView.addSubview(notesOverlay)
+        imageView.addGestureRecognizer(touchRecorder)
 
         scrollView.pinchGestureRecognizer?.addTarget(self, action: #selector(handlePinch(_:)))
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
@@ -108,6 +134,7 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
         cancelImageWork()
         self.asset = asset
         imageView.image = placeholder
+        updateNotesPlacement()
         interaction?.analysis = nil
         accessibilityLabel = "Zoomed photo, page \(pageNumber)"
 
@@ -198,6 +225,7 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
             apply(state ?? ZoomState(scale: 1, centerX: 0.5, centerY: 0.5))
             pendingState = nil
             interaction?.setContentsRectNeedsUpdate()
+            updateNotesRenderScale()
         }
         if needsImageRequest { requestImage() }
     }
@@ -270,6 +298,44 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         if !allowsZoomBelowFit { onZoomChange?(zoomState) }
+        updateNotesRenderScale()
+    }
+
+    // MARK: Translation notes
+
+    /// Where the selected text is and what it says, ready to translate. `nil` if nothing's selected
+    /// or the selection couldn't be found on the photo.
+    func captureSelection() async -> TranslationDraft? {
+        guard let asset, let interaction, interaction.hasActiveTextSelection,
+              let image = imageView.image, let cgImage = image.cgImage else { return nil }
+        let text = interaction.selectedText
+        // The image fills the image view exactly (no letterboxing), so a touch maps directly.
+        let bounds = imageView.bounds.size
+        let touched = touchRecorder.lastLocation.flatMap { location in
+            bounds.width > 0 && bounds.height > 0 ? CGPoint(x: location.x / bounds.width, y: location.y / bounds.height) : nil
+        }
+        guard let found = await TextLocator.locate(text, in: cgImage, near: touched) else { return nil }
+        let crop = notesOverlay.crop
+        let rect = CGRect(x: crop.minX + found.minX * crop.width, y: crop.minY + found.minY * crop.height,
+                          width: found.width * crop.width, height: found.height * crop.height)
+        return TranslationDraft(assetID: asset.localIdentifier, rect: rect, text: text)
+    }
+
+    func resetTextSelection() {
+        interaction?.resetTextSelection()
+    }
+
+    /// Tells the notes which part of the photo is shown and its shape, after the image changes.
+    private func updateNotesPlacement() {
+        notesOverlay.imageSize = imageView.image?.size ?? fitSize
+        notesOverlay.crop = (focusOnText ? asset.flatMap { TextFocusLoader.shared.focusCrop(for: $0) } : nil)
+            ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+    }
+
+    /// Zooming scales the notes up rather than redrawing them, so re-render them sharply.
+    private func updateNotesRenderScale() {
+        let screenScale = window?.screen.scale ?? traitCollection.displayScale
+        notesOverlay.setRenderScale(max(1, scrollView.zoomScale) * screenScale)
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -337,6 +403,7 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
                 if !(isDegraded && self.imageView.image != nil) {
                     self.imageView.image = image
                     self.interaction?.setContentsRectNeedsUpdate()
+                    self.updateNotesPlacement()
                 }
                 if !isDegraded { self.analyze(image) }
             }
@@ -368,6 +435,7 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
         let laidOut = imageView.bounds.size
         imageView.image = image
         interaction?.setContentsRectNeedsUpdate()
+        updateNotesPlacement()
         guard laidOut.width > 0, laidOut.height > 0, image.size.height > 0 else { return }
         let change = abs(image.size.width / image.size.height - laidOut.width / laidOut.height) / (laidOut.width / laidOut.height)
         if change > 0.01 {
@@ -408,6 +476,12 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
     }
 
     private static let analyzer = ImageAnalyzer()
+}
+
+extension ZoomedPageView: ImageAnalysisInteractionDelegate {
+    func textSelectionDidChange(_ interaction: ImageAnalysisInteraction) {
+        onSelectionChange?()
+    }
 }
 
 extension CGSize {

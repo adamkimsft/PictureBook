@@ -82,6 +82,11 @@ final class TextFocusLoader: @unchecked Sendable {
         return UIImage(cgImage: left, scale: focused.scale, orientation: .up)
     }
 
+    /// The part of the photo shown with Focus on Text (fractions of the full photo), if known.
+    func focusCrop(for asset: PHAsset) -> CGRect? {
+        lookUp(asset)?.analysis?.crop
+    }
+
     /// Whether a photo already has a saved analysis, so a small image is enough to show it focused.
     func hasAnalysis(for asset: PHAsset) -> Bool {
         lookUp(asset) != nil

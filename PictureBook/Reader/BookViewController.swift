@@ -43,6 +43,20 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
     }
 
     /// "Focus on Text": show only each page's text area, without the hands holding the book.
+    /// The book's translation notes (each page shows the ones on its photo).
+    var notes: [TranslationNote] = [] {
+        didSet { if oldValue != notes { refreshNotes() } }
+    }
+
+    var showsNotes = true {
+        didSet { if oldValue != showsNotes { refreshNotes() } }
+    }
+
+    /// Called with whether any text is selected (with Live Text) on the visible pages.
+    var onSelectionChange: ((Bool) -> Void)?
+    /// Called when the reader hides, shows, or deletes a translation note.
+    var onNoteAction: ((NoteAction) -> Void)?
+
     /// In landscape the book reaches all the way down to the reader's bottom strip.
     var fillsToBottom = false {
         didSet {
@@ -103,6 +117,7 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
             zoomIndex = target
             anchorIndex = target
             zoomView.show(asset: asset, pageNumber: target + 1, placeholder: nil, state: zoomState, transition: animated ? direction : nil)
+            refreshNotes() // the zoomed photo changed
             notifyVisiblePages()
             return
         }
@@ -135,6 +150,7 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
                 zoomIndex = anchorIndex
                 if asset.localIdentifier != zoomView.asset?.localIdentifier {
                     zoomView.show(asset: asset, pageNumber: zoomIndex + 1, placeholder: nil, state: zoomState)
+                    refreshNotes() // the zoomed photo changed
                 }
                 notifyVisiblePages()
             } else {
@@ -219,6 +235,10 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
         page.isBookmarked = asset.map { bookmarkedAssetIDs.contains($0.localIdentifier) } ?? false
         page.isLiveTextHighlighted = isLiveTextMode
         page.fillsToBottom = fillsToBottom
+        page.notes = asset.map { notes(on: $0) } ?? []
+        page.showsNotes = showsNotes
+        page.onSelectionChange = { [weak self] in self?.selectionChanged() }
+        page.onNoteAction = { [weak self] action in self?.onNoteAction?(action) }
         return page
     }
 
@@ -245,7 +265,47 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
         if let zoomView, let asset = content.asset(at: zoomIndex) {
             zoomView.focusOnText = isTextFocusOn
             zoomView.show(asset: asset, pageNumber: zoomIndex + 1, placeholder: nil, state: zoomState)
+            refreshNotes() // the zoomed photo changed
         }
+    }
+
+    // MARK: Translation notes
+
+    private func notes(on asset: PHAsset) -> [TranslationNote] {
+        notes.filter { $0.assetID == asset.localIdentifier }
+    }
+
+    private func refreshNotes() {
+        for page in visiblePages {
+            page.notes = page.asset.map { notes(on: $0) } ?? []
+            page.showsNotes = showsNotes
+        }
+        if let zoomView {
+            zoomView.notes = zoomView.asset.map { notes(on: $0) } ?? []
+            zoomView.showsNotes = showsNotes
+        }
+    }
+
+    private func selectionChanged() {
+        let hasSelection = zoomView?.hasTextSelection ?? visiblePages.contains { $0.hasTextSelection }
+        // Deliver asynchronously so SwiftUI state isn't modified during a view update.
+        DispatchQueue.main.async { [weak self] in
+            self?.onSelectionChange?(hasSelection)
+        }
+    }
+
+    /// The current Live Text selection, located on its photo and ready to translate, or `nil` if
+    /// there's no selection or it couldn't be found. Clears the selection once captured.
+    func captureSelection() async -> TranslationDraft? {
+        if let zoomView {
+            let draft = await zoomView.captureSelection()
+            if draft != nil { zoomView.resetTextSelection() }
+            return draft
+        }
+        guard let page = visiblePages.first(where: \.hasTextSelection) else { return nil }
+        let draft = await page.captureSelection()
+        if draft != nil { page.resetTextSelection() }
+        return draft
     }
 
     private func refreshBookmarks() {
@@ -255,6 +315,7 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
     }
 
     private func notifyVisiblePages() {
+        selectionChanged() // a selection doesn't survive a page turn or zoom change
         let indices = zoomView != nil ? [zoomIndex] : visiblePages.map(\.pageIndex).filter { $0 < content.count }
         // Deliver asynchronously so SwiftUI state isn't modified during a view update.
         DispatchQueue.main.async { [weak self] in
@@ -328,11 +389,15 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
         }
         zoomView.isLiveTextHighlighted = isLiveTextMode
         zoomView.focusOnText = isTextFocusOn
+        zoomView.showsNotes = showsNotes
+        zoomView.onSelectionChange = { [weak self] in self?.selectionChanged() }
+        zoomView.onNoteAction = { [weak self] action in self?.onNoteAction?(action) }
         view.addSubview(zoomView)
         self.zoomView = zoomView
         zoomIndex = index
         anchorIndex = index
         zoomView.show(asset: asset, pageNumber: index + 1, placeholder: placeholder, state: state)
+        refreshNotes() // the zoomed photo changed
         pageController?.view.isHidden = true
         // From here the zoomed view handles pinches itself. During a pinch-to-enter, wait until
         // it ends: disabling the recognizer now would cancel the pinch driving the zoom.

@@ -24,13 +24,22 @@ struct BookReader: UIViewControllerRepresentable {
     let jumpRequest: JumpRequest?
     /// Changes each time the reader asks to mirror the zoom; the value itself doesn't matter.
     let mirrorRequest: UUID?
+    /// Changes each time the reader asks to translate the selected text.
+    let translateRequest: UUID?
+    let notes: [TranslationNote]
+    let showsNotes: Bool
     let imageManager: PHImageManager
     let onVisiblePagesChange: ([Int]) -> Void
     let onZoomChange: (ZoomState?) -> Void
+    let onSelectionChange: (Bool) -> Void
+    /// Called after a translate request with the located selection, or `nil` if it couldn't be found.
+    let onSelectionCaptured: (TranslationDraft?) -> Void
+    let onNoteAction: (NoteAction) -> Void
 
     final class Coordinator {
         var lastJumpID: UUID?
         var lastMirrorID: UUID?
+        var lastTranslateID: UUID?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -39,6 +48,7 @@ struct BookReader: UIViewControllerRepresentable {
         let controller = BookViewController(content: content, startIndex: startIndex, initialZoom: initialZoom, imageManager: imageManager)
         context.coordinator.lastJumpID = jumpRequest?.id
         context.coordinator.lastMirrorID = mirrorRequest
+        context.coordinator.lastTranslateID = translateRequest
         configure(controller)
         return controller
     }
@@ -54,6 +64,13 @@ struct BookReader: UIViewControllerRepresentable {
             context.coordinator.lastMirrorID = mirrorRequest
             controller.mirrorZoom()
         }
+        if let translateRequest, translateRequest != context.coordinator.lastTranslateID {
+            context.coordinator.lastTranslateID = translateRequest
+            let onCaptured = onSelectionCaptured
+            Task { @MainActor in
+                onCaptured(await controller.captureSelection())
+            }
+        }
     }
 
     private func configure(_ controller: BookViewController) {
@@ -63,6 +80,10 @@ struct BookReader: UIViewControllerRepresentable {
         controller.isLiveTextMode = isLiveTextMode
         controller.isTextFocusOn = isTextFocusOn
         controller.fillsToBottom = fillsToBottom
+        controller.notes = notes
+        controller.showsNotes = showsNotes
+        controller.onSelectionChange = onSelectionChange
+        controller.onNoteAction = onNoteAction
         controller.bookmarkedAssetIDs = bookmarkedAssetIDs
     }
 }

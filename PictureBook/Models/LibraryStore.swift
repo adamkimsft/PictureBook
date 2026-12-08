@@ -78,6 +78,38 @@ final class LibraryStore {
         update(bookID) { $0.textFocus = isOn }
     }
 
+    // MARK: Translation notes
+
+    func addNote(_ note: TranslationNote, to bookID: String) {
+        update(bookID) { book in
+            book.notes = (book.notes ?? []) + [note]
+            book.notesHidden = false // show the note just added
+        }
+    }
+
+    func removeNote(_ noteID: UUID, from bookID: String) {
+        update(bookID) { $0.notes?.removeAll { $0.id == noteID } }
+    }
+
+    func setNoteHidden(_ hidden: Bool, noteID: UUID, in bookID: String) {
+        update(bookID) { book in
+            guard let index = book.notes?.firstIndex(where: { $0.id == noteID }) else { return }
+            book.notes?[index].isHidden = hidden
+        }
+    }
+
+    func apply(_ action: NoteAction, in bookID: String) {
+        switch action {
+        case .delete(let noteID): removeNote(noteID, from: bookID)
+        case .setHidden(let noteID, let hidden): setNoteHidden(hidden, noteID: noteID, in: bookID)
+        }
+    }
+
+    func setShowsNotes(_ shows: Bool, for bookID: String) {
+        guard book(withID: bookID)?.showsNotes != shows else { return }
+        update(bookID) { $0.notesHidden = !shows }
+    }
+
     // MARK: Zoom
 
     func setZoom(_ zoom: ZoomState?, for bookID: String) {

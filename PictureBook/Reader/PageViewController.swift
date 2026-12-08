@@ -35,6 +35,25 @@ final class PageViewController: UIViewController {
     /// Space below the photo for the page number, when it's shown.
     private static let pageNumberSpace: CGFloat = 40
 
+    /// Translation notes on this page's photo.
+    var notes: [TranslationNote] = [] {
+        didSet { notesOverlay.notes = notes }
+    }
+
+    var showsNotes = true {
+        didSet { notesOverlay.isHidden = !showsNotes }
+    }
+
+    /// Called when the Live Text selection on this page changes.
+    var onSelectionChange: (() -> Void)?
+    /// Called when the reader hides, shows, or deletes a translation note.
+    var onNoteAction: ((NoteAction) -> Void)?
+
+    var hasTextSelection: Bool { interaction?.hasActiveTextSelection ?? false }
+
+    private let notesOverlay = NotesOverlayView()
+    private let touchRecorder = TouchRecorder(target: nil, action: nil)
+
     private let imageView = UIImageView()
     private var imageBottomConstraint: NSLayoutConstraint?
     private let ribbonView = BookmarkRibbonView()
@@ -166,9 +185,45 @@ final class PageViewController: UIViewController {
         if asset != nil, ImageAnalyzer.isSupported {
             let interaction = ImageAnalysisInteraction()
             interaction.preferredInteractionTypes = .automatic
+            interaction.delegate = self
             imageView.addInteraction(interaction)
             self.interaction = interaction
         }
+
+        // Translation notes sit on the photo; the recorder notes where a selection was touched.
+        notesOverlay.frame = imageView.bounds
+        notesOverlay.notes = notes
+        notesOverlay.isHidden = !showsNotes
+        notesOverlay.onAction = { [weak self] action in self?.onNoteAction?(action) }
+        imageView.addSubview(notesOverlay)
+        imageView.addGestureRecognizer(touchRecorder)
+    }
+
+    /// Where the selected text is and what it says, ready to translate. `nil` if nothing's selected
+    /// or the selection couldn't be found on the photo.
+    func captureSelection() async -> TranslationDraft? {
+        guard let asset, let interaction, interaction.hasActiveTextSelection,
+              let image = displayedImage, let cgImage = image.cgImage else { return nil }
+        let text = interaction.selectedText
+        guard let found = await TextLocator.locate(text, in: cgImage, near: touchedPoint(in: image.size)) else { return nil }
+        // From the displayed image (which may be cropped) to the full photo.
+        let crop = notesOverlay.crop
+        let rect = CGRect(x: crop.minX + found.minX * crop.width, y: crop.minY + found.minY * crop.height,
+                          width: found.width * crop.width, height: found.height * crop.height)
+        return TranslationDraft(assetID: asset.localIdentifier, rect: rect, text: text)
+    }
+
+    func resetTextSelection() {
+        interaction?.resetTextSelection()
+    }
+
+    /// Where the selection was last touched, as fractions of the displayed image.
+    private func touchedPoint(in imageSize: CGSize) -> CGPoint? {
+        guard let location = touchRecorder.lastLocation else { return nil }
+        let fitted = imageSize.aspectFit(in: imageView.bounds.size)
+        guard fitted.width > 0, fitted.height > 0 else { return nil }
+        let origin = CGPoint(x: (imageView.bounds.width - fitted.width) / 2, y: (imageView.bounds.height - fitted.height) / 2)
+        return CGPoint(x: (location.x - origin.x) / fitted.width, y: (location.y - origin.y) / fitted.height)
     }
 
     private func configurePageNumber() {
@@ -316,6 +371,10 @@ final class PageViewController: UIViewController {
         imageView.image = image
         interaction?.setContentsRectNeedsUpdate()
         spinner.stopAnimating()
+        // Notes are placed relative to the full photo; tell the overlay which part is shown.
+        notesOverlay.imageSize = image.size
+        notesOverlay.crop = (focusOnText ? asset.flatMap { TextFocusLoader.shared.focusCrop(for: $0) } : nil)
+            ?? CGRect(x: 0, y: 0, width: 1, height: 1)
     }
 
     // MARK: Live Text
@@ -337,6 +396,12 @@ final class PageViewController: UIViewController {
     private func updateHighlight() {
         guard let interaction else { return }
         interaction.selectableItemsHighlighted = isLiveTextHighlighted && interaction.analysis != nil
+    }
+}
+
+extension PageViewController: ImageAnalysisInteractionDelegate {
+    func textSelectionDidChange(_ interaction: ImageAnalysisInteraction) {
+        onSelectionChange?()
     }
 }
 

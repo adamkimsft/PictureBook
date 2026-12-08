@@ -27,6 +27,14 @@ struct ReaderView: View {
     /// In landscape, the top controls can be hidden for an unobstructed page. Always shown in portrait.
     @State private var showsTopControls = true
 
+    // Translation notes: select text with Live Text, tap Translate Here, and the translation is
+    // added above the text (located on the page, then translated on device).
+    @State private var hasTextSelection = false
+    @State private var translateRequest: UUID?
+    @State private var translationDraft: TranslationDraft?
+    @State private var isTranslating = false
+    @State private var noteError: String?
+
     // Replacing a page's photo: pick the page, pick the new photo, confirm, then update the album.
     @State private var pageToReplace: VisiblePage?
     @State private var showingPhotoPicker = false
@@ -93,6 +101,22 @@ struct ReaderView: View {
         } message: {
             Text(replaceError ?? "")
         }
+        .translatingNotes($translationDraft) { draft, translation in
+            store.addNote(TranslationNote(assetID: draft.assetID, rect: draft.rect, sourceText: draft.text,
+                                          translatedText: translation, dateAdded: .now), to: bookID)
+            isTranslating = false
+        } onFailure: { message in
+            isTranslating = false
+            noteError = message // nil if the person cancelled, so nothing to show
+        }
+        .alert(
+            "Couldn't Translate",
+            isPresented: Binding(get: { noteError != nil }, set: { if !$0 { noteError = nil } })
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(noteError ?? "")
+        }
         .task { loadIfNeeded() }
         .onChange(of: photos.changeCount) { applyLibraryChange() }
         .onChange(of: visiblePages) { _, pages in pagesChanged(pages) }
@@ -123,12 +147,29 @@ struct ReaderView: View {
                     bookmarkedAssetIDs: store.bookmarkedIDs(in: bookID),
                     jumpRequest: jumpRequest,
                     mirrorRequest: mirrorRequest,
+                    translateRequest: translateRequest,
+                    notes: store.book(withID: bookID)?.translationNotes ?? [],
+                    showsNotes: store.book(withID: bookID)?.showsNotes ?? true,
                     imageManager: photos.imageManager,
                     onVisiblePagesChange: { pages in
                         visiblePages = pages
                     },
                     onZoomChange: { zoom in
                         store.setZoom(zoom, for: bookID)
+                    },
+                    onSelectionChange: { hasSelection in
+                        hasTextSelection = hasSelection
+                    },
+                    onSelectionCaptured: { draft in
+                        if let draft {
+                            translationDraft = draft // translated by .translatingNotes below
+                        } else {
+                            isTranslating = false
+                            noteError = "Couldn't find the selected text on the page. Try selecting it again."
+                        }
+                    },
+                    onNoteAction: { action in
+                        store.apply(action, in: bookID)
                     }
                 )
             }
@@ -168,6 +209,14 @@ struct ReaderView: View {
                     )) {
                         Label("Focus on Text", systemImage: "crop")
                         Text("Hide hands and edges around the text")
+                    }
+                    if !(store.book(withID: bookID)?.translationNotes.isEmpty ?? true) {
+                        Toggle(isOn: Binding(
+                            get: { store.book(withID: bookID)?.showsNotes ?? true },
+                            set: { store.setShowsNotes($0, for: bookID) }
+                        )) {
+                            Label("Show Translations", systemImage: "character.bubble")
+                        }
                     }
                     Divider()
                     Button {
@@ -288,6 +337,23 @@ struct ReaderView: View {
                                 .labelStyle(.iconOnly)
                         }
                         .disabled(isLiveTextMode || (visiblePages.last ?? 0) >= content.count - 1)
+                    }
+                    // Shown while text is selected: adds the selection's translation above it.
+                    if canTranslateNotes, hasTextSelection || isTranslating {
+                        Button {
+                            isTranslating = true
+                            translateRequest = UUID()
+                        } label: {
+                            if isTranslating {
+                                ProgressView()
+                            } else {
+                                Label("Translate Here", systemImage: "character.bubble")
+                                    .labelStyle(.iconOnly)
+                            }
+                        }
+                        .disabled(isTranslating)
+                        .help("Show the translation above the selected text")
+                        .accessibilityLabel(isTranslating ? "Translating" : "Translate Here")
                     }
                     Text(pageLabel(total: content.count))
                         .font(.footnote.monospacedDigit())
