@@ -61,6 +61,32 @@ final class TextFocusLoader: @unchecked Sendable {
         return focused
     }
 
+    /// A book cover: the Focus on Text version of the photo, then just its left page if the
+    /// photo is a two-page spread (otherwise the whole page). Runs off the main thread.
+    @concurrent
+    func coverImage(_ image: UIImage, for asset: PHAsset) async -> UIImage {
+        guard image.imageOrientation == .up, let cgImage = image.cgImage else { return image }
+        // Find the fold on the original photo: once its sides are cropped it's no longer
+        // two pages wide, so it wouldn't be recognized as a spread.
+        let gutter = SpreadDetector.gutterPosition(in: cgImage)
+        let focused = await focusedImage(image, for: asset)
+        guard var gutter, let focusedImage = focused.cgImage else { return focused }
+
+        // Where the fold falls in the cropped image.
+        if let crop = lookUp(asset)?.analysis?.crop, crop.width > 0 {
+            gutter = (gutter - crop.minX) / crop.width
+        }
+        guard (0.2...0.8).contains(gutter),
+              let left = focusedImage.cropping(to: CGRect(x: 0, y: 0, width: Int(Double(focusedImage.width) * gutter), height: focusedImage.height))
+        else { return focused }
+        return UIImage(cgImage: left, scale: focused.scale, orientation: .up)
+    }
+
+    /// Whether a photo already has a saved analysis, so a small image is enough to show it focused.
+    func hasAnalysis(for asset: PHAsset) -> Bool {
+        lookUp(asset) != nil
+    }
+
     /// A quick stand-in while the full result is prepared: cropped only, no margin cleanup.
     /// `nil` if the photo hasn't been analyzed yet, so the caller can wait rather than show
     /// an uncropped image that would jump when the focused one arrives.

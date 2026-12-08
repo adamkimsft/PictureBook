@@ -4,8 +4,9 @@ import Photos
 /// Loads and shows a photo thumbnail sized to the space it's given.
 struct AssetThumbnail: View {
     let asset: PHAsset?
-    /// For book covers: if the photo is an open book's two-page spread, show only the left page.
-    var showsLeftPageOfSpread = false
+    /// For book covers: show the Focus on Text version of the photo (without the hands holding
+    /// the book) and, if it's a two-page spread, only its left page.
+    var isBookCover = false
 
     @Environment(PhotoLibraryService.self) private var photos
     @Environment(\.displayScale) private var displayScale
@@ -42,10 +43,23 @@ struct AssetThumbnail: View {
             image = nil
             return
         }
-        let target = CGSize(width: size.width * displayScale, height: size.height * displayScale)
+        var target = CGSize(width: size.width * displayScale, height: size.height * displayScale)
+        if isBookCover, !TextFocusLoader.shared.hasAnalysis(for: asset) {
+            // Finding the text needs more detail than a cover-sized image has (the result is
+            // saved, so this only happens the first time).
+            let boost = max(1, 1200 / min(target.width, target.height))
+            target = CGSize(width: target.width * boost, height: target.height * boost)
+        }
         // Show a quick low-quality image first, then sharpen when the full-quality one arrives.
+        var latest: UIImage?
         for await next in photos.thumbnails(for: asset, targetSize: target) {
-            image = showsLeftPageOfSpread ? next.leftPageIfSpread() : next
+            latest = next
+            // Covers: a quick left-page crop now; the cleaned-up version follows below.
+            image = isBookCover ? next.leftPageIfSpread() : next
+        }
+        if isBookCover, let latest, !Task.isCancelled {
+            let cover = await TextFocusLoader.shared.coverImage(latest, for: asset)
+            if !Task.isCancelled { image = cover }
         }
     }
 }

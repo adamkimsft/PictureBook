@@ -87,7 +87,7 @@ struct BookCoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             Color.clear
                 .aspectRatio(3 / 4, contentMode: .fit)
-                .overlay { AssetThumbnail(asset: cover, showsLeftPageOfSpread: true) }
+                .overlay { AssetThumbnail(asset: cover, isBookCover: true) }
                 .overlay(alignment: .leading) {
                     LinearGradient(
                         colors: [.black.opacity(0.35), .white.opacity(0.18), .black.opacity(0.1), .clear],
