@@ -1,9 +1,9 @@
 import UIKit
 
-/// Draws translation notes over a photo, each just above the text it translates, in type 0.35× as
-/// tall as that text. Add it as a subview of the image view (filling its bounds) so the notes move
-/// and zoom with the photo. Tapping a note offers to hide or delete it. A hidden note collapses to
-/// a small marker in the same place; tapping that offers to show it again.
+/// Draws translation notes over a photo, each on one line just above the text it translates, in
+/// type 0.245× as tall as that text. Add it as a subview of the image view (filling its bounds) so
+/// the notes move and zoom with the photo. Tapping a note offers to hide or delete it. A hidden
+/// note becomes a thin pencil lying over the words; tapping that offers to show it again.
 final class NotesOverlayView: UIView {
     var onAction: ((NoteAction) -> Void)?
 
@@ -46,7 +46,10 @@ final class NotesOverlayView: UIView {
             button.titleLabel?.contentScaleFactor = scale
             button.titleLabel?.layer.contentsScale = scale
             button.titleLabel?.setNeedsDisplay()
-            button.imageView?.contentScaleFactor = scale // the hidden-note marker
+            for pencil in button.subviews.compactMap({ $0 as? PencilView }) { // a hidden note
+                pencil.contentScaleFactor = scale
+                pencil.setNeedsDisplay()
+            }
         }
     }
 
@@ -77,6 +80,12 @@ final class NotesOverlayView: UIView {
                 ? "Shows options to show or delete this translation"
                 : "Shows options to hide or delete this translation"
             button.showsMenuAsPrimaryAction = true
+            if note.isCollapsed {
+                // Hidden: drawn as a thin pencil lying over the words (see layoutSubviews).
+                let pencil = PencilView()
+                pencil.isUserInteractionEnabled = false
+                button.addSubview(pencil)
+            }
             addSubview(button)
             noteViews[note.id] = button
         }
@@ -107,51 +116,113 @@ final class NotesOverlayView: UIView {
             let selection = CGRect(x: image.minX + shown.minX * image.width, y: image.minY + shown.minY * image.height,
                                    width: shown.width * image.width, height: shown.height * image.height)
 
-            // Type 0.35× as tall as the selected text (half, made 30% smaller), wrapped to the
-            // selection's width (but never narrower than a few words, nor wider than the photo).
-            // The note's padding, corners, and gap above the text all scale with it.
-            let fontSize = max(2, selection.height * 0.35)
-            let font = UIFont.systemFont(ofSize: fontSize)
-            let inset = fontSize * 0.2
+            // Vision's box around a line includes a little space above the letters; notes sit
+            // slightly into it, so they're close to the line they translate.
+            let lineTop = selection.minY + selection.height * 0.12
 
             if note.isCollapsed {
-                // Hidden: a small speech-bubble marker where the note would be.
-                var configuration = UIButton.Configuration.plain()
-                configuration.image = UIImage(systemName: "character.bubble.fill")
-                configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: fontSize)
-                configuration.baseForegroundColor = UIColor(red: 0.55, green: 0.45, blue: 0.1, alpha: 1)
-                configuration.contentInsets = NSDirectionalEdgeInsets(top: inset, leading: inset, bottom: inset, trailing: inset)
-                configuration.background.backgroundColor = UIColor(red: 1, green: 0.96, blue: 0.7, alpha: 0.92)
-                configuration.background.cornerRadius = max(2, fontSize * 0.4)
-                button.configuration = configuration
-                let side = fontSize * 1.3 + inset * 2
-                let x = min(max(selection.minX, image.minX), image.maxX - side)
-                button.frame = CGRect(x: x, y: selection.minY - side - fontSize * 0.1, width: side, height: side)
+                // Hidden: a thin pencil as long as the translated words, lying just above them.
+                // The button is taller than the pencil so it's still easy to tap.
+                let thickness = max(1.5, selection.height * 0.16)
+                let tapHeight = thickness * 3
+                button.configuration = .plain()
+                button.frame = CGRect(x: selection.minX, y: lineTop - tapHeight * 0.5 - thickness * 0.5,
+                                      width: max(selection.width, thickness * 6), height: tapHeight)
+                if let pencil = button.subviews.compactMap({ $0 as? PencilView }).first {
+                    pencil.frame = CGRect(x: 0, y: (tapHeight - thickness) / 2, width: button.bounds.width, height: thickness)
+                }
                 continue
             }
 
-            let maxWidth = min(image.width, max(selection.width, fontSize * 8)) - inset * 2
-            let text = NSAttributedString(string: note.translatedText, attributes: [.font: font])
-            let measured = text.boundingRect(with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
-                                             options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).integral
+            // Type 0.245× as tall as the selected text (half, made 30% smaller twice), always on
+            // one line. If a long translation wouldn't fit across the photo, the type shrinks to fit.
+            // The note's padding and corners scale with the type.
+            var fontSize = max(2, selection.height * 0.245)
+            var inset = fontSize * 0.2
+            let available = image.width - inset * 2
+            let naturalWidth = NSAttributedString(string: note.translatedText,
+                                                  attributes: [.font: UIFont.systemFont(ofSize: fontSize)]).size().width
+            if naturalWidth > available, naturalWidth > 0 {
+                fontSize = max(1, fontSize * available / naturalWidth)
+                inset = fontSize * 0.2
+            }
+            let font = UIFont.systemFont(ofSize: fontSize)
+            let textSize = NSAttributedString(string: note.translatedText, attributes: [.font: font]).size()
 
             var configuration = UIButton.Configuration.plain()
             var title = AttributedString(note.translatedText)
             title.font = font
             title.foregroundColor = .black
             configuration.attributedTitle = title
-            configuration.titleLineBreakMode = .byWordWrapping
+            configuration.titleLineBreakMode = .byClipping
             configuration.contentInsets = NSDirectionalEdgeInsets(top: inset * 0.5, leading: inset, bottom: inset * 0.5, trailing: inset)
             configuration.background.backgroundColor = UIColor(red: 1, green: 0.96, blue: 0.7, alpha: 0.92)
-            configuration.background.cornerRadius = max(2, fontSize * 0.25)
+            configuration.background.cornerRadius = max(1.5, fontSize * 0.25)
             button.configuration = configuration
+            button.titleLabel?.numberOfLines = 1
 
-            let size = CGSize(width: measured.width + inset * 2, height: measured.height + inset)
-            // Just above the selection, kept within the photo horizontally.
-            var x = selection.minX
-            x = min(max(x, image.minX), image.maxX - size.width)
-            button.frame = CGRect(x: x, y: selection.minY - size.height - fontSize * 0.1, width: size.width, height: size.height)
+            let size = CGSize(width: ceil(textSize.width) + inset * 2 + 1, height: ceil(textSize.height) + inset)
+            // Just above the line, kept within the photo horizontally.
+            let x = min(max(selection.minX, image.minX), image.maxX - size.width)
+            button.frame = CGRect(x: x, y: lineTop - size.height, width: size.width, height: size.height)
         }
+    }
+}
+
+/// A thin horizontal pencil, drawn to fill its bounds: eraser and metal band on the left, yellow
+/// body, and a sharpened wooden tip with graphite on the right. Marks a hidden translation.
+final class PencilView: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        contentMode = .redraw
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func draw(_ rect: CGRect) {
+        let width = bounds.width, height = bounds.height
+        guard width > 0, height > 0 else { return }
+        // Proportions of a real pencil, shortened for very short words.
+        let eraser = min(height * 1.4, width * 0.12)
+        let band = min(height * 0.7, width * 0.06)
+        let tip = min(height * 2.2, width * 0.2)
+        let bodyStart = eraser + band, bodyEnd = width - tip
+
+        // Eraser, rounded at the end.
+        UIColor(red: 0.95, green: 0.55, blue: 0.6, alpha: 1).setFill()
+        UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: eraser + height * 0.3, height: height),
+                     byRoundingCorners: [.topLeft, .bottomLeft], cornerRadii: CGSize(width: height * 0.4, height: height * 0.4)).fill()
+        // Metal band.
+        UIColor(white: 0.72, alpha: 1).setFill()
+        UIBezierPath(rect: CGRect(x: eraser, y: 0, width: band, height: height)).fill()
+        UIColor(white: 0.55, alpha: 1).setFill()
+        UIBezierPath(rect: CGRect(x: eraser + band * 0.45, y: 0, width: max(0.5, band * 0.1), height: height)).fill()
+        // Yellow body, with a lighter stripe along it.
+        UIColor(red: 0.98, green: 0.78, blue: 0.15, alpha: 1).setFill()
+        UIBezierPath(rect: CGRect(x: bodyStart, y: 0, width: bodyEnd - bodyStart, height: height)).fill()
+        UIColor(red: 1, green: 0.88, blue: 0.45, alpha: 1).setFill()
+        UIBezierPath(rect: CGRect(x: bodyStart, y: height * 0.2, width: bodyEnd - bodyStart, height: height * 0.22)).fill()
+        // Sharpened wood.
+        let wood = UIBezierPath()
+        wood.move(to: CGPoint(x: bodyEnd, y: 0))
+        wood.addLine(to: CGPoint(x: width, y: height / 2))
+        wood.addLine(to: CGPoint(x: bodyEnd, y: height))
+        wood.close()
+        UIColor(red: 0.93, green: 0.8, blue: 0.62, alpha: 1).setFill()
+        wood.fill()
+        // Graphite point: the last third of the tip.
+        let graphiteStart = width - tip * 0.35
+        let half = height / 2 * 0.35
+        let graphite = UIBezierPath()
+        graphite.move(to: CGPoint(x: graphiteStart, y: height / 2 - half))
+        graphite.addLine(to: CGPoint(x: width, y: height / 2))
+        graphite.addLine(to: CGPoint(x: graphiteStart, y: height / 2 + half))
+        graphite.close()
+        UIColor(white: 0.25, alpha: 1).setFill()
+        graphite.fill()
     }
 }
 
