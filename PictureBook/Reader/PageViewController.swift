@@ -133,7 +133,9 @@ final class PageViewController: UIViewController {
         let trailing = side == .left ? inner : outer
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            imageView.topAnchor.constraint(equalTo: guide.topAnchor, constant: top),
+            // The page's own top, not the safe area's: in landscape the reader extends under the
+            // (transparent) navigation bar, and the photo should use that space too.
+            imageView.topAnchor.constraint(equalTo: view.topAnchor, constant: top),
             imageView.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -bottom),
             imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: leading),
             imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -trailing),

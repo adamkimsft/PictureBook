@@ -22,6 +22,10 @@ struct ReaderView: View {
     @State private var mirrorRequest: UUID?
     @State private var scrubValue: Double = 0
     @State private var isScrubbing = false
+    /// In landscape the book uses the full height: no title, and the top controls float over it.
+    @State private var isLandscape = false
+    /// In landscape, the top controls can be hidden for an unobstructed page. Always shown in portrait.
+    @State private var showsTopControls = true
 
     // Replacing a page's photo: pick the page, pick the new photo, confirm, then update the album.
     @State private var pageToReplace: VisiblePage?
@@ -33,9 +37,15 @@ struct ReaderView: View {
     var body: some View {
         readerContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Landscape: extend the book up under the navigation bar to the top of the screen.
+            .ignoresSafeArea(.container, edges: isLandscape ? .top : [])
             .background(Color.desk.ignoresSafeArea())
-            .navigationTitle(title)
+            .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height } action: { isLandscape = $0 }
+            .navigationTitle(isLandscape ? "" : title)
             .navigationBarTitleDisplayMode(.inline)
+            // Landscape: no bar background, so the back button and top controls float over the page.
+            .toolbarBackground(isLandscape ? .hidden : .automatic, for: .navigationBar)
+            .toolbar(isLandscape && !showsTopControls ? .hidden : .visible, for: .navigationBar)
             .toolbar { toolbarContent }
             .safeAreaInset(edge: .bottom) { bottomBar }
             .sheet(isPresented: $showingBookmarks) {
@@ -268,6 +278,16 @@ struct ReaderView: View {
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .fixedSize()
+                    if isLandscape {
+                        Button {
+                            withAnimation { showsTopControls.toggle() }
+                        } label: {
+                            Label(showsTopControls ? "Hide Controls" : "Show Controls",
+                                  systemImage: showsTopControls ? "chevron.up.circle" : "chevron.down.circle")
+                                .labelStyle(.iconOnly)
+                        }
+                        .help(showsTopControls ? "Hide the controls at the top" : "Show the controls at the top")
+                    }
                     // While zoomed: jump to the same spot on the facing page (mirrored across the photo).
                     Button {
                         mirrorRequest = UUID()
