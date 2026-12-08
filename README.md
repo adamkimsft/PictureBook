@@ -23,6 +23,7 @@ An iOS app that turns albums from your photo library into books you can page thr
 - **Pinch a page to zoom.** The photo grows out of the page and fills the whole reading area, even in spread mode.
 - While zoomed, pan freely, double-tap to zoom in, and **swipe past an edge to turn the page**. The next page opens with the same zoom and framing.
 - **Mirror Zoom** (bottom bar) jumps to the same spot on the facing page: same zoom and height, same distance from the opposite edge.
+- **Mirror Zoom Diagonally** (bottom bar, left of Mirror Zoom) continues reading: it moves half a column along the reading order, mirrored top to bottom. On a spread, the bottom of the left page goes to the top of the right page; the bottom of the right page goes to the top of the next photo's left page (and the top halves go back the other way). A single page, or a spread viewed near its center, counts as one column. The zoom stays the same, except between a portrait page and a landscape spread, where the same fraction of the page's width stays in view, centered on the page.
 - Pinch out, or double-tap while zoomed in, to return to the book.
 - **Each book remembers its zoom**, and reopens zoomed in the same place.
 
@@ -32,12 +33,15 @@ For photos of book pages held in your hands. Turn it on per book from the ••
 - A thumb that reaches into the margin is painted over with the paper's color. Text is never painted over.
 - Pages with little text (a full-page picture, say) are shown unchanged. Your photos are never modified; the result is worked out once per photo and cached.
 
-### Live Text and translation notes
+### Live Text and notes
 - **Live Text,** the same VisionKit engine as the Photos app: touch and hold text to select it, then copy, look it up, translate it, or share it. Phone numbers, links, addresses, and QR codes are detected too.
 - Tap the **Live Text** button (text.viewfinder) to highlight all the text on the visible pages. Page turning pauses while it's on, so your touches select text instead of turning the page.
-- **Translation notes (iOS 18 or later):** with text selected, tap **Translate Here** (speech bubble) in the bottom bar. The translation is added just above the selected text, in small type scaled to the text, and saved with the book.
-  - Tap a note to **hide** it (it collapses to a small marker) or **delete** it. Tap a marker to show it again.
-  - ••• → **Show Translations** hides or shows all of a book's notes.
+- **Notes (iOS 18 or later):** with text selected, tap **Translate Here** (speech bubble) in the bottom bar. A note with the translation is added just above the selected text, lined up with its first letter, in small half-transparent type scaled to the text, and saved with the book.
+  - **Reusing notes:** if the same words already have notes elsewhere in the book, you're asked whether to use one of them (each different note is listed) or translate again. Matching ignores case, spacing, and punctuation at the ends.
+  - **Tap** a note to hide it: it becomes a thin pencil lying over the words. Tap the pencil to show the note again.
+  - **Touch and hold** a note or pencil to **Edit Note** or **Delete Note**.
+  - Notes are up to 40 characters (longer translations are shortened). A note stays on one line if it fits before the edge of its page; otherwise it wraps onto more lines above the words.
+  - ••• → **Show Notes** hides or shows all of a book's notes.
   - Translation happens on device, into your device language. The first time, iOS may ask to download the language.
 
 ### Editing albums
@@ -50,7 +54,7 @@ For photos of book pages held in your hands. Turn it on per book from the ••
 ## Requirements
 
 - Xcode 26 or later (the code uses Swift 6.2 features such as `@concurrent`)
-- iOS 17 or later. Translation notes need iOS 18 or later; on earlier versions the Translate Here button doesn't appear.
+- iOS 17 or later. Notes need iOS 18 or later; on earlier versions the Translate Here button doesn't appear.
 - Live Text needs a device with an A12 Bionic chip or newer. On the Simulator, Live Text and some Vision features depend on your Mac, and may not work.
 
 ## Getting started
@@ -67,20 +71,20 @@ If the project file gives you trouble, regenerate it with [XcodeGen](https://git
 |---|---|
 | `App/PictureBookApp.swift` | App entry point and root view (permission screen or bookshelf) |
 | `App/Theme.swift` | Paper and desk colors, serif fonts |
-| `Models/Models.swift` | Books, bookmarks, zoom state, translation notes, album picker types |
+| `Models/Models.swift` | Books, bookmarks, zoom state, notes, album picker types |
 | `Models/LibraryStore.swift` | Saves books and their bookmarks, reading position, zoom, settings, and notes (UserDefaults, JSON) |
 | `Services/PhotoLibraryService.swift` | PhotoKit: authorization, album/folder discovery, cached album details, assets, thumbnails, replacing a photo in an album, change observer; `BookContent` (one album's pages) |
 | `Services/SpreadDetector.swift` | Recognizes two-page spreads (for covers) |
 | `Services/TextFocus.swift` | Focus on Text: finds the text block, crops the sides, paints out fingers in the margins |
 | `Services/TextFocusLoader.swift` | Applies Focus on Text to page images and covers, with caching |
-| `Services/TextLocator.swift` | Finds where selected text is on a photo (for translation notes) |
+| `Services/TextLocator.swift` | Finds where selected text is on a photo (for notes) |
 | `Services/AppLog.swift` | In-app diagnostic log (in memory; cleared on launch) |
-| `Reader/BookViewController.swift` | Page-curl `UIPageViewController` with spine location `.mid` (spread) or `.min` (single); zoom, mirror zoom, and note plumbing |
-| `Reader/PageViewController.swift` | One page: loads the photo (including iCloud downloads), Live Text, translation notes |
+| `Reader/BookViewController.swift` | Page-curl `UIPageViewController` with spine location `.mid` (spread) or `.min` (single); zoom, Mirror Zoom (and diagonally), and note plumbing |
+| `Reader/PageViewController.swift` | One page: loads the photo (including iCloud downloads), Live Text, notes |
 | `Reader/ZoomedPageView.swift` | The zoomed photo: pan, pinch, edge-swipe page turns |
-| `Reader/NotesOverlayView.swift` | Draws translation notes over a photo |
+| `Reader/NotesOverlayView.swift` | Draws notes over a photo, and hidden notes as pencils |
 | `Reader/BookReader.swift` | SwiftUI bridge (`UIViewControllerRepresentable`) |
 | `Views/NoteTranslator.swift` | On-device translation with the Translation framework |
 | `Views/*` | Bookshelf, album picker, reader chrome, bookmarks, log, thumbnails, permission screen |
 
-Bookmarks, reading position, and translation notes are stored by `PHAsset.localIdentifier`, so they still work if photos are reordered or added to the album. Note positions are stored relative to the full photo, so they line up whether or not Focus on Text is on, and at any zoom.
+Bookmarks, reading position, and notes are stored by `PHAsset.localIdentifier`, so they still work if photos are reordered or added to the album. Note positions are stored relative to the full photo, so they line up whether or not Focus on Text is on, and at any zoom.
