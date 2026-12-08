@@ -18,6 +18,8 @@ struct BookReader: UIViewControllerRepresentable {
     let layoutMode: LayoutMode
     let isLiveTextMode: Bool
     let isTextFocusOn: Bool
+    /// Landscape: the book reaches all the way down to the bottom strip.
+    let fillsToBottom: Bool
     let bookmarkedAssetIDs: Set<String>
     let jumpRequest: JumpRequest?
     /// Changes each time the reader asks to mirror the zoom; the value itself doesn't matter.
@@ -60,6 +62,7 @@ struct BookReader: UIViewControllerRepresentable {
         controller.layoutMode = layoutMode
         controller.isLiveTextMode = isLiveTextMode
         controller.isTextFocusOn = isTextFocusOn
+        controller.fillsToBottom = fillsToBottom
         controller.bookmarkedAssetIDs = bookmarkedAssetIDs
     }
 }

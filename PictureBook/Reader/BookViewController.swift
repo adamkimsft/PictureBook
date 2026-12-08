@@ -43,6 +43,20 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
     }
 
     /// "Focus on Text": show only each page's text area, without the hands holding the book.
+    /// In landscape the book reaches all the way down to the reader's bottom strip.
+    var fillsToBottom = false {
+        didSet {
+            guard oldValue != fillsToBottom else { return }
+            pageController?.view.frame = pageFrame
+            visiblePages.forEach { $0.fillsToBottom = fillsToBottom }
+        }
+    }
+
+    /// Where the page-curl view sits: a small margin around the book, except at the bottom in landscape.
+    private var pageFrame: CGRect {
+        view.bounds.inset(by: UIEdgeInsets(top: 6, left: 10, bottom: fillsToBottom ? 0 : 6, right: 10))
+    }
+
     var isTextFocusOn = false {
         didSet { if oldValue != isTextFocusOn { applyTextFocus() } }
     }
@@ -163,7 +177,7 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
 
         let old = pageController
         addChild(pvc)
-        pvc.view.frame = view.bounds.inset(by: UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10))
+        pvc.view.frame = pageFrame
         pvc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(pvc.view)
         pvc.didMove(toParent: self)
@@ -204,6 +218,7 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
                                       imageManager: imageManager, focusOnText: isTextFocusOn)
         page.isBookmarked = asset.map { bookmarkedAssetIDs.contains($0.localIdentifier) } ?? false
         page.isLiveTextHighlighted = isLiveTextMode
+        page.fillsToBottom = fillsToBottom
         return page
     }
 

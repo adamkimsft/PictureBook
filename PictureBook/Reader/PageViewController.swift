@@ -26,7 +26,17 @@ final class PageViewController: UIViewController {
         didSet { updateHighlight() }
     }
 
+    /// In landscape the photo runs to the bottom of the page, without the space for the printed
+    /// page number (hidden then; the reader's bottom strip shows the page number instead).
+    var fillsToBottom = false {
+        didSet { if oldValue != fillsToBottom { updateBottomSpace() } }
+    }
+
+    /// Space below the photo for the page number, when it's shown.
+    private static let pageNumberSpace: CGFloat = 40
+
     private let imageView = UIImageView()
+    private var imageBottomConstraint: NSLayoutConstraint?
     private let ribbonView = BookmarkRibbonView()
     private let pageNumberLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
@@ -82,6 +92,7 @@ final class PageViewController: UIViewController {
         configurePageNumber()
         configureRibbon()
         configureSpineShadow()
+        updateBottomSpace()
 
         if asset == nil {
             showEndOfBook()
@@ -128,15 +139,17 @@ final class PageViewController: UIViewController {
         imageView.accessibilityLabel = "Photo, page \(pageIndex + 1)"
         view.addSubview(imageView)
 
-        let outer: CGFloat = 22, inner: CGFloat = 14, top: CGFloat = 22, bottom: CGFloat = 40
+        let outer: CGFloat = 22, inner: CGFloat = 14, top: CGFloat = 22
         let leading = side == .right ? inner : outer
         let trailing = side == .left ? inner : outer
         let guide = view.safeAreaLayoutGuide
+        let bottomConstraint = imageView.bottomAnchor.constraint(equalTo: guide.bottomAnchor)
+        imageBottomConstraint = bottomConstraint
         NSLayoutConstraint.activate([
             // The page's own top, not the safe area's: in landscape the reader extends under the
             // (transparent) navigation bar, and the photo should use that space too.
             imageView.topAnchor.constraint(equalTo: view.topAnchor, constant: top),
-            imageView.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -bottom),
+            bottomConstraint,
             imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: leading),
             imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -trailing),
         ])
@@ -175,6 +188,11 @@ final class PageViewController: UIViewController {
         case .right: constraints.append(pageNumberLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24))
         }
         NSLayoutConstraint.activate(constraints)
+    }
+
+    private func updateBottomSpace() {
+        imageBottomConstraint?.constant = fillsToBottom ? 0 : -Self.pageNumberSpace
+        pageNumberLabel.isHidden = fillsToBottom
     }
 
     private func configureRibbon() {

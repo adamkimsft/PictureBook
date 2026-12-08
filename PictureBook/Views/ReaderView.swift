@@ -35,57 +35,67 @@ struct ReaderView: View {
     @State private var replaceError: String?
 
     var body: some View {
-        readerContent
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Landscape: extend the book up under the navigation bar to the top of the screen.
-            .ignoresSafeArea(.container, edges: isLandscape ? .top : [])
-            .background(Color.desk.ignoresSafeArea())
-            .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height } action: { isLandscape = $0 }
-            .navigationTitle(isLandscape ? "" : title)
-            .navigationBarTitleDisplayMode(.inline)
-            // Landscape: no bar background, so the back button and top controls float over the page.
-            .toolbarBackground(isLandscape ? .hidden : .automatic, for: .navigationBar)
-            .toolbar(isLandscape && !showsTopControls ? .hidden : .visible, for: .navigationBar)
-            .toolbar { toolbarContent }
-            .safeAreaInset(edge: .bottom) { bottomBar }
-            // Landscape: hide the home indicator while reading (as video players do), since the
-            // bottom strip extends into its area. A first swipe up then only reveals the indicator,
-            // so dragging the slider near the edge doesn't send you home.
-            .persistentSystemOverlays(isLandscape ? .hidden : .automatic)
-            .sheet(isPresented: $showingBookmarks) {
-                if let content {
-                    BookmarksView(bookID: bookID, content: content) { index in
-                        showingBookmarks = false
-                        isLiveTextMode = false
-                        jumpRequest = JumpRequest(index: index)
-                    }
+        VStack(spacing: 0) {
+            readerContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Landscape: extend the book up under the navigation bar to the top of the screen.
+                .ignoresSafeArea(.container, edges: isLandscape ? .top : [])
+            // Landscape: the bottom strip sits directly under the book, at the very bottom of the
+            // screen (in the home indicator's area; the indicator is hidden, see below).
+            if isLandscape { bottomBar }
+        }
+        .ignoresSafeArea(.container, edges: isLandscape ? .bottom : [])
+        .background(Color.desk.ignoresSafeArea())
+        .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height } action: { isLandscape = $0 }
+        .navigationTitle(isLandscape ? "" : title)
+        .navigationBarTitleDisplayMode(.inline)
+        // Landscape: no bar background, so the back button and top controls float over the page.
+        .toolbarBackground(isLandscape ? .hidden : .automatic, for: .navigationBar)
+        .toolbar(isLandscape && !showsTopControls ? .hidden : .visible, for: .navigationBar)
+        .toolbar { toolbarContent }
+        // Portrait: the bottom strip is attached above the home indicator. (Landscape places it
+        // in the stack above; no spacing then, since the default adds about 8 points.)
+        .safeAreaInset(edge: .bottom, spacing: isLandscape ? 0 : nil) {
+            if !isLandscape { bottomBar }
+        }
+        // Landscape: hide the home indicator while reading (as video players do), since the
+        // bottom strip sits in its area. A first swipe up then only reveals the indicator,
+        // so dragging the slider near the edge doesn't send you home.
+        .persistentSystemOverlays(isLandscape ? .hidden : .automatic)
+        .sheet(isPresented: $showingBookmarks) {
+            if let content {
+                BookmarksView(bookID: bookID, content: content) { index in
+                    showingBookmarks = false
+                    isLiveTextMode = false
+                    jumpRequest = JumpRequest(index: index)
                 }
             }
-            .photosPicker(isPresented: $showingPhotoPicker, selection: $pickedPhoto, matching: .images, photoLibrary: .shared())
-            .onChange(of: pickedPhoto) { _, item in photoPicked(item) }
-            .confirmationDialog(
-                "Replace Photo?",
-                isPresented: Binding(get: { pendingReplacement != nil }, set: { if !$0 { pendingReplacement = nil } }),
-                titleVisibility: .visible,
-                presenting: pendingReplacement
-            ) { replacement in
-                Button("Replace Photo", role: .destructive) {
-                    Task { await replacePhoto(replacement) }
-                }
-            } message: { replacement in
-                Text("Page \(replacement.page.index + 1) will show the photo you chose, in the same place in the “\(title)” album. The current photo is removed from the album but stays in your photo library.")
+        }
+        .photosPicker(isPresented: $showingPhotoPicker, selection: $pickedPhoto, matching: .images, photoLibrary: .shared())
+        .onChange(of: pickedPhoto) { _, item in photoPicked(item) }
+        .confirmationDialog(
+            "Replace Photo?",
+            isPresented: Binding(get: { pendingReplacement != nil }, set: { if !$0 { pendingReplacement = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingReplacement
+        ) { replacement in
+            Button("Replace Photo", role: .destructive) {
+                Task { await replacePhoto(replacement) }
             }
-            .alert(
-                "Couldn't Replace Photo",
-                isPresented: Binding(get: { replaceError != nil }, set: { if !$0 { replaceError = nil } })
-            ) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(replaceError ?? "")
-            }
-            .task { loadIfNeeded() }
-            .onChange(of: photos.changeCount) { applyLibraryChange() }
-            .onChange(of: visiblePages) { _, pages in pagesChanged(pages) }
+        } message: { replacement in
+            Text("Page \(replacement.page.index + 1) will show the photo you chose, in the same place in the “\(title)” album. The current photo is removed from the album but stays in your photo library.")
+        }
+        .alert(
+            "Couldn't Replace Photo",
+            isPresented: Binding(get: { replaceError != nil }, set: { if !$0 { replaceError = nil } })
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(replaceError ?? "")
+        }
+        .task { loadIfNeeded() }
+        .onChange(of: photos.changeCount) { applyLibraryChange() }
+        .onChange(of: visiblePages) { _, pages in pagesChanged(pages) }
     }
 
     // MARK: Content
@@ -109,6 +119,7 @@ struct ReaderView: View {
                     layoutMode: layoutMode,
                     isLiveTextMode: isLiveTextMode,
                     isTextFocusOn: store.book(withID: bookID)?.isTextFocusOn ?? false,
+                    fillsToBottom: isLandscape,
                     bookmarkedAssetIDs: store.bookmarkedIDs(in: bookID),
                     jumpRequest: jumpRequest,
                     mirrorRequest: mirrorRequest,
@@ -310,9 +321,6 @@ struct ReaderView: View {
             // indicator's touch area at the bottom center.
             .padding(.bottom, isLandscape ? 6 + 9 : 10)
             .background(.bar)
-            // Landscape: a thinner strip. It sits in the home indicator's area rather than above it
-            // (the indicator is hidden; see body).
-            .ignoresSafeArea(.container, edges: isLandscape ? .bottom : [])
         }
     }
 
