@@ -98,10 +98,20 @@ final class LibraryStore {
         }
     }
 
+    func updateNoteText(_ text: String, noteID: UUID, in bookID: String) {
+        update(bookID) { book in
+            guard let index = book.notes?.firstIndex(where: { $0.id == noteID }) else { return }
+            book.notes?[index].translatedText = text
+        }
+    }
+
+    /// Applies a note change made on the page. (`.edit` needs the reader's editor first, so the
+    /// reader handles it and saves with `updateNoteText`.)
     func apply(_ action: NoteAction, in bookID: String) {
         switch action {
         case .delete(let noteID): removeNote(noteID, from: bookID)
         case .setHidden(let noteID, let hidden): setNoteHidden(hidden, noteID: noteID, in: bookID)
+        case .edit: break
         }
     }
 

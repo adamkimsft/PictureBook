@@ -35,6 +35,18 @@ struct ReaderView: View {
     @State private var translationDraft: TranslationDraft?
     @State private var isTranslating = false
     @State private var noteError: String?
+    /// The note being edited (touch and hold a note → Edit Note), and the text being typed.
+    @State private var editingNoteID: UUID?
+    @State private var editingNoteText = ""
+    /// A selection whose words already have notes elsewhere in the book: asks whether to reuse
+    /// one of them or translate again.
+    @State private var noteChoice: NoteChoice?
+
+    private struct NoteChoice {
+        let draft: TranslationDraft
+        /// The book's different note texts for these words, newest first.
+        let existing: [String]
+    }
 
     // Replacing a page's photo: pick the page, pick the new photo, confirm, then update the album.
     @State private var pageToReplace: VisiblePage?
@@ -44,6 +56,15 @@ struct ReaderView: View {
     @State private var replaceError: String?
 
     var body: some View {
+        withNoteHandling(readerScreen)
+            .task { loadIfNeeded() }
+            .onChange(of: photos.changeCount) { applyLibraryChange() }
+            .onChange(of: visiblePages) { _, pages in pagesChanged(pages) }
+    }
+
+    /// The reader with its bars, sheets, and photo-replacement dialogs. (Split from `body`, with
+    /// `withNoteHandling`, so the compiler can type-check the long modifier chain in time.)
+    private var readerScreen: some View {
         VStack(spacing: 0) {
             readerContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -102,25 +123,73 @@ struct ReaderView: View {
         } message: {
             Text(replaceError ?? "")
         }
-        .translatingNotes($translationDraft) { draft, translation in
-            store.addNote(TranslationNote(assetID: draft.assetID, rect: draft.rect, sourceText: draft.text,
-                                          translatedText: translation, dateAdded: .now), to: bookID)
-            isTranslating = false
-        } onFailure: { message in
-            isTranslating = false
-            noteError = message // nil if the person cancelled, so nothing to show
-        }
-        .alert(
-            "Couldn't Translate",
-            isPresented: Binding(get: { noteError != nil }, set: { if !$0 { noteError = nil } })
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(noteError ?? "")
-        }
-        .task { loadIfNeeded() }
-        .onChange(of: photos.changeCount) { applyLibraryChange() }
-        .onChange(of: visiblePages) { _, pages in pagesChanged(pages) }
+    }
+
+    /// Adds translation notes' handling: translating a selection, editing a note, and errors.
+    private func withNoteHandling(_ content: some View) -> some View {
+        content
+            .translatingNotes($translationDraft) { draft, translation in
+                addNote(translation, for: draft)
+                isTranslating = false
+            } onFailure: { message in
+                isTranslating = false
+                noteError = message // nil if the person cancelled, so nothing to show
+            }
+            .alert(
+                "Edit Note",
+                isPresented: Binding(get: { editingNoteID != nil }, set: { if !$0 { editingNoteID = nil } })
+            ) {
+                TextField("Note", text: $editingNoteText)
+                Button("Cancel", role: .cancel) {}
+                Button("Save") {
+                    if let noteID = editingNoteID {
+                        store.updateNoteText(editingNoteText.trimmingCharacters(in: .whitespacesAndNewlines), noteID: noteID, in: bookID)
+                    }
+                }
+                .disabled(editingNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } message: {
+                let source = editingNoteID.flatMap { noteID in
+                    store.book(withID: bookID)?.translationNotes.first { $0.id == noteID }?.sourceText
+                }
+                Text((source.map { "\($0)\n\n" } ?? "") + "Up to \(TranslationNote.maxLength) characters.")
+            }
+            // Keep the note being edited within the length limit as it's typed.
+            .onChange(of: editingNoteText) { _, text in
+                if text.count > TranslationNote.maxLength {
+                    editingNoteText = String(text.prefix(TranslationNote.maxLength))
+                }
+            }
+            .alert(
+                "Couldn't Translate",
+                isPresented: Binding(get: { noteError != nil }, set: { if !$0 { noteError = nil } })
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(noteError ?? "")
+            }
+            .confirmationDialog(
+                "Use an Existing Note?",
+                isPresented: Binding(get: { noteChoice != nil }, set: { if !$0 { noteChoice = nil } }),
+                titleVisibility: .visible,
+                presenting: noteChoice
+            ) { choice in
+                ForEach(choice.existing, id: \.self) { text in
+                    Button(text) { addNote(text, for: choice.draft) }
+                }
+                Button("Translate Again") {
+                    isTranslating = true
+                    translationDraft = choice.draft // translated by .translatingNotes above
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { choice in
+                Text("“\(choice.draft.text)” already has \(choice.existing.count == 1 ? "a note" : "notes") elsewhere in this book.")
+            }
+    }
+
+    /// Adds a note for a located selection.
+    private func addNote(_ text: String, for draft: TranslationDraft) {
+        store.addNote(TranslationNote(assetID: draft.assetID, rect: draft.rect, sourceText: draft.text,
+                                      translatedText: TranslationNote.limited(text), dateAdded: .now), to: bookID)
     }
 
     // MARK: Content
@@ -164,14 +233,27 @@ struct ReaderView: View {
                     },
                     onSelectionCaptured: { draft in
                         if let draft {
-                            translationDraft = draft // translated by .translatingNotes below
+                            let existing = store.book(withID: bookID)?.existingNoteTexts(forSameWordsAs: draft.text) ?? []
+                            if existing.isEmpty {
+                                translationDraft = draft // translated by .translatingNotes below
+                            } else {
+                                // Ask first: reuse a note from elsewhere in the book, or translate again.
+                                isTranslating = false
+                                noteChoice = NoteChoice(draft: draft, existing: existing)
+                            }
                         } else {
                             isTranslating = false
                             noteError = "Couldn't find the selected text on the page. Try selecting it again."
                         }
                     },
                     onNoteAction: { action in
-                        store.apply(action, in: bookID)
+                        if case .edit(let noteID) = action {
+                            editingNoteText = store.book(withID: bookID)?.translationNotes
+                                .first { $0.id == noteID }?.translatedText ?? ""
+                            editingNoteID = noteID
+                        } else {
+                            store.apply(action, in: bookID)
+                        }
                     }
                 )
             }
@@ -217,7 +299,7 @@ struct ReaderView: View {
                             get: { store.book(withID: bookID)?.showsNotes ?? true },
                             set: { store.setShowsNotes($0, for: bookID) }
                         )) {
-                            Label("Show Translations", systemImage: "character.bubble")
+                            Label("Show Notes", systemImage: "character.bubble")
                         }
                     }
                     Divider()

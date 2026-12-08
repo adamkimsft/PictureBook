@@ -1,9 +1,10 @@
 import UIKit
 
-/// Draws translation notes over a photo, each on one line just above the text it translates, in
-/// type 0.245× as tall as that text. Add it as a subview of the image view (filling its bounds) so
-/// the notes move and zoom with the photo. Tapping a note offers to hide or delete it. A hidden
-/// note becomes a thin pencil lying over the words; tapping that offers to show it again.
+/// Draws translation notes over a photo, each just above the text it translates, in type 0.245×
+/// as tall as that text (on one line, or wrapped upward if it doesn't fit before the page's edge). Add it as a subview of the image view (filling its bounds) so
+/// the notes move and zoom with the photo. Tapping a note hides it (it becomes a thin pencil lying
+/// over the words) and tapping the pencil shows it again; touching and holding offers to edit or
+/// delete it.
 final class NotesOverlayView: UIView {
     var onAction: ((NoteAction) -> Void)?
 
@@ -62,24 +63,27 @@ final class NotesOverlayView: UIView {
             button.layer.shadowOpacity = 0.2
             button.layer.shadowRadius = 1
             button.layer.shadowOffset = CGSize(width: 0, height: 0.5)
-            let toggle = note.isCollapsed
-                ? UIAction(title: "Show Translation", image: UIImage(systemName: "eye")) { [weak self] _ in
-                    self?.onAction?(.setHidden(note.id, false))
-                }
-                : UIAction(title: "Hide Translation", image: UIImage(systemName: "eye.slash")) { [weak self] _ in
-                    self?.onAction?(.setHidden(note.id, true))
-                }
-            let delete = UIAction(title: "Delete Translation", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+            // Tap: switch between the note and its pencil.
+            button.addAction(UIAction { [weak self] _ in
+                self?.onAction?(.setHidden(note.id, !note.isCollapsed))
+            }, for: .primaryActionTriggered)
+            // Touch and hold: edit or delete. (With `showsMenuAsPrimaryAction` off, a button shows
+            // its menu on a long press and keeps taps for its action.)
+            let edit = UIAction(title: "Edit Note", image: UIImage(systemName: "pencil")) { [weak self] _ in
+                self?.onAction?(.edit(note.id))
+            }
+            let delete = UIAction(title: "Delete Note", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
                 self?.onAction?(.delete(note.id))
             }
-            // A hidden note's menu title includes the translation, so it can be read without showing it.
-            let title = note.isCollapsed ? "\(note.sourceText)\n→ \(note.translatedText)" : note.sourceText
-            button.menu = UIMenu(title: title, children: [toggle, delete])
-            button.accessibilityLabel = note.isCollapsed ? "Hidden translation" : "Translation: \(note.translatedText)"
+            // The menu's title shows what the note is about, and its text (useful when it's a pencil).
+            button.menu = UIMenu(title: "\(note.sourceText)\n→ \(note.translatedText)", children: [edit, delete])
+            button.showsMenuAsPrimaryAction = false
+            button.accessibilityLabel = note.isCollapsed ? "Hidden note" : "Note: \(note.translatedText)"
             button.accessibilityHint = note.isCollapsed
-                ? "Shows options to show or delete this translation"
-                : "Shows options to hide or delete this translation"
-            button.showsMenuAsPrimaryAction = true
+                ? "Shows the note. Touch and hold to edit or delete it."
+                : "Hides the note. Touch and hold to edit or delete it."
+            // Half see-through, so the page shows through notes and pencils.
+            button.alpha = 0.5
             if note.isCollapsed {
                 // Hidden: drawn as a thin pencil lying over the words (see layoutSubviews).
                 let pencil = PencilView()
@@ -134,36 +138,48 @@ final class NotesOverlayView: UIView {
                 continue
             }
 
-            // Type 0.245× as tall as the selected text (half, made 30% smaller twice), always on
-            // one line. If a long translation wouldn't fit across the photo, the type shrinks to fit.
-            // The note's padding and corners scale with the type.
-            var fontSize = max(2, selection.height * 0.245)
-            var inset = fontSize * 0.2
-            let available = image.width - inset * 2
-            let naturalWidth = NSAttributedString(string: note.translatedText,
-                                                  attributes: [.font: UIFont.systemFont(ofSize: fontSize)]).size().width
-            if naturalWidth > available, naturalWidth > 0 {
-                fontSize = max(1, fontSize * available / naturalWidth)
-                inset = fontSize * 0.2
-            }
+            // Type 0.245× as tall as the selected text (half, made 30% smaller twice). The note's
+            // padding and corners scale with the type.
+            let fontSize = max(2, selection.height * 0.245)
+            let inset = fontSize * 0.2
             let font = UIFont.systemFont(ofSize: fontSize)
-            let textSize = NSAttributedString(string: note.translatedText, attributes: [.font: font]).size()
+            let text = NSAttributedString(string: note.translatedText, attributes: [.font: font])
+
+            // One line, starting above the word, if it fits before the right edge of the word's
+            // page (on a spread, a left-page word's page ends at the fold). Otherwise the note
+            // wraps onto more lines, stacked upward above the word.
+            let pageRight = image.width > image.height && selection.minX < image.midX ? image.midX : image.maxX
+            var x = max(selection.minX, image.minX)
+            let narrowest = fontSize * 8 // never wrap into a sliver; start further left instead
+            if pageRight - x - inset * 2 < narrowest {
+                x = max(image.minX, pageRight - narrowest - inset * 2)
+            }
+            let room = pageRight - x - inset * 2
+            let oneLine = text.size()
+            let wraps = oneLine.width > room
 
             var configuration = UIButton.Configuration.plain()
             var title = AttributedString(note.translatedText)
             title.font = font
             title.foregroundColor = .black
             configuration.attributedTitle = title
-            configuration.titleLineBreakMode = .byClipping
+            configuration.titleLineBreakMode = wraps ? .byWordWrapping : .byClipping
             configuration.contentInsets = NSDirectionalEdgeInsets(top: inset * 0.5, leading: inset, bottom: inset * 0.5, trailing: inset)
             configuration.background.backgroundColor = UIColor(red: 1, green: 0.96, blue: 0.7, alpha: 0.92)
             configuration.background.cornerRadius = max(1.5, fontSize * 0.25)
             button.configuration = configuration
-            button.titleLabel?.numberOfLines = 1
+            button.titleLabel?.numberOfLines = 0
 
-            let size = CGSize(width: ceil(textSize.width) + inset * 2 + 1, height: ceil(textSize.height) + inset)
-            // Just above the line, kept within the photo horizontally.
-            let x = min(max(selection.minX, image.minX), image.maxX - size.width)
+            // Let the button size itself (its title layout adds line spacing a plain text
+            // measurement misses), within the room available when wrapping.
+            let size: CGSize
+            if wraps {
+                let fitted = button.sizeThatFits(CGSize(width: room + inset * 2, height: .greatestFiniteMagnitude))
+                size = CGSize(width: min(ceil(fitted.width), room + inset * 2), height: ceil(fitted.height))
+            } else {
+                size = CGSize(width: ceil(oneLine.width) + inset * 2 + 1, height: ceil(oneLine.height) + inset)
+            }
+            // The note's bottom sits just above the line, so extra lines stack upward.
             button.frame = CGRect(x: x, y: lineTop - size.height, width: size.width, height: size.height)
         }
     }

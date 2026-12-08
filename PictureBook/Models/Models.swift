@@ -39,19 +39,53 @@ struct TranslationNote: Codable, Identifiable, Hashable {
     /// full photo (top-left origin). Independent of cropping and zoom, so it always lines up.
     let rect: CGRect
     let sourceText: String
-    let translatedText: String
+    /// The note's text: the translation, or whatever the reader edited it to.
+    var translatedText: String
     let dateAdded: Date
     /// Collapsed to a small marker (tap it to show the translation again).
     /// Optional so notes saved before this existed still load.
     var isHidden: Bool? = nil
 
     var isCollapsed: Bool { isHidden ?? false }
+
+    /// Notes are kept short: at most this many characters.
+    static let maxLength = 40
+
+    /// `text` cut to `maxLength` characters, ending in "…" if it was shortened.
+    static func limited(_ text: String) -> String {
+        text.count <= maxLength ? text : String(text.prefix(maxLength - 1)) + "…"
+    }
+
+    /// A form of some selected text for recognizing the same words elsewhere: ignores case,
+    /// spacing, and punctuation at either end ("Gatsby?" and "gatsby" match).
+    static func matchKey(_ text: String) -> String {
+        text.lowercased()
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.symbols).union(.whitespaces))
+    }
 }
 
-/// Something the reader did to a translation note on the page.
+extension BookRecord {
+    /// The different note texts already used in this book for the same words as `text`,
+    /// newest first, each listed once.
+    func existingNoteTexts(forSameWordsAs text: String) -> [String] {
+        let key = TranslationNote.matchKey(text)
+        guard !key.isEmpty else { return [] }
+        var seen = Set<String>()
+        return translationNotes
+            .filter { TranslationNote.matchKey($0.sourceText) == key }
+            .sorted { $0.dateAdded > $1.dateAdded }
+            .map(\.translatedText)
+            .filter { seen.insert($0).inserted }
+    }
+}
+
+/// Something the reader did to a note on the page.
 enum NoteAction {
     case delete(UUID)
     case setHidden(UUID, Bool)
+    /// Asks to edit the note's text (the reader shows an editor, then saves with `updateNoteText`).
+    case edit(UUID)
 }
 
 /// A zoomed-in view of a page. Saved per book and applied to every page of that book,
