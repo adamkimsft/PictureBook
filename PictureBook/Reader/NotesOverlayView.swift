@@ -121,8 +121,12 @@ final class NotesOverlayView: UIView {
                                    width: shown.width * image.width, height: shown.height * image.height)
 
             // Vision's box around a line includes a little space above the letters; notes sit
-            // slightly into it, so they're close to the line they translate.
-            let lineTop = selection.minY + selection.height * 0.12
+            // just inside its top, close to the line they translate without crowding it.
+            let lineTop = selection.minY + selection.height * 0.02
+            // Vision's box also starts a little left of the first letter, so notes and pencils
+            // start slightly right of it to look lined up with the words (about 10 pixels on an
+            // iPhone at fitted size; proportional, so it holds when zoomed).
+            let textLeft = selection.minX + selection.height * 0.3
 
             if note.isCollapsed {
                 // Hidden: a thin pencil as long as the translated words, lying just above them.
@@ -130,7 +134,7 @@ final class NotesOverlayView: UIView {
                 let thickness = max(1.5, selection.height * 0.16)
                 let tapHeight = thickness * 3
                 button.configuration = .plain()
-                button.frame = CGRect(x: selection.minX, y: lineTop - tapHeight * 0.5 - thickness * 0.5,
+                button.frame = CGRect(x: textLeft, y: lineTop - tapHeight * 0.5 - thickness * 0.5,
                                       width: max(selection.width, thickness * 6), height: tapHeight)
                 if let pencil = button.subviews.compactMap({ $0 as? PencilView }).first {
                     pencil.frame = CGRect(x: 0, y: (tapHeight - thickness) / 2, width: button.bounds.width, height: thickness)
@@ -145,16 +149,14 @@ final class NotesOverlayView: UIView {
             let font = UIFont.systemFont(ofSize: fontSize)
             let text = NSAttributedString(string: note.translatedText, attributes: [.font: font])
 
-            // One line, starting above the word, if it fits before the right edge of the word's
-            // page (on a spread, a left-page word's page ends at the fold). Otherwise the note
-            // wraps onto more lines, stacked upward above the word.
+            // The note's left edge lines up with the left of the words it's attached to. It's on
+            // one line if it fits before the right edge of the word's page (on a spread, a
+            // left-page word's page ends at the fold); otherwise it wraps onto more lines, stacked
+            // upward above the word. It never wraps narrower than about eight characters: if
+            // there isn't even that much room, it runs a little past the page's edge instead.
             let pageRight = image.width > image.height && selection.minX < image.midX ? image.midX : image.maxX
-            var x = max(selection.minX, image.minX)
-            let narrowest = fontSize * 8 // never wrap into a sliver; start further left instead
-            if pageRight - x - inset * 2 < narrowest {
-                x = max(image.minX, pageRight - narrowest - inset * 2)
-            }
-            let room = pageRight - x - inset * 2
+            let x = textLeft
+            let room = max(pageRight - x - inset * 2, fontSize * 8)
             let oneLine = text.size()
             let wraps = oneLine.width > room
 
