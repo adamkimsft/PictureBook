@@ -203,9 +203,13 @@ final class ZoomedPageView: UIView, UIScrollViewDelegate {
     /// the facing page. Doing it twice returns to where you were.
     func mirrorHorizontally() {
         let state = zoomState
-        let mirrored = ZoomState(scale: state.scale, centerX: 1 - state.centerX, centerY: state.centerY)
+        move(to: ZoomState(scale: state.scale, centerX: 1 - state.centerX, centerY: state.centerY))
+    }
+
+    /// Animates to another spot on the same photo, and reports the new zoom.
+    func move(to state: ZoomState) {
         UIView.animate(withDuration: 0.3, delay: 0, options: .curveEaseInOut) {
-            self.apply(mirrored)
+            self.apply(state)
         }
         onZoomChange?(zoomState)
     }

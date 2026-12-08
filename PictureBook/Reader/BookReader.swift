@@ -24,6 +24,8 @@ struct BookReader: UIViewControllerRepresentable {
     let jumpRequest: JumpRequest?
     /// Changes each time the reader asks to mirror the zoom; the value itself doesn't matter.
     let mirrorRequest: UUID?
+    /// Changes each time the reader asks to mirror the zoom diagonally (see `mirrorZoomDiagonally`).
+    let diagonalMirrorRequest: UUID?
     /// Changes each time the reader asks to translate the selected text.
     let translateRequest: UUID?
     let notes: [TranslationNote]
@@ -39,6 +41,7 @@ struct BookReader: UIViewControllerRepresentable {
     final class Coordinator {
         var lastJumpID: UUID?
         var lastMirrorID: UUID?
+        var lastDiagonalMirrorID: UUID?
         var lastTranslateID: UUID?
     }
 
@@ -48,6 +51,7 @@ struct BookReader: UIViewControllerRepresentable {
         let controller = BookViewController(content: content, startIndex: startIndex, initialZoom: initialZoom, imageManager: imageManager)
         context.coordinator.lastJumpID = jumpRequest?.id
         context.coordinator.lastMirrorID = mirrorRequest
+        context.coordinator.lastDiagonalMirrorID = diagonalMirrorRequest
         context.coordinator.lastTranslateID = translateRequest
         configure(controller)
         return controller
@@ -63,6 +67,10 @@ struct BookReader: UIViewControllerRepresentable {
         if let mirrorRequest, mirrorRequest != context.coordinator.lastMirrorID {
             context.coordinator.lastMirrorID = mirrorRequest
             controller.mirrorZoom()
+        }
+        if let diagonalMirrorRequest, diagonalMirrorRequest != context.coordinator.lastDiagonalMirrorID {
+            context.coordinator.lastDiagonalMirrorID = diagonalMirrorRequest
+            controller.mirrorZoomDiagonally()
         }
         if let translateRequest, translateRequest != context.coordinator.lastTranslateID {
             context.coordinator.lastTranslateID = translateRequest

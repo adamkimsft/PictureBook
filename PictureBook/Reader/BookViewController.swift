@@ -137,6 +137,128 @@ final class BookViewController: UIViewController, UIPageViewControllerDataSource
         zoomView?.mirrorHorizontally()
     }
 
+    /// While zoomed: moves half a column along the reading order, mirrored top to bottom.
+    ///
+    /// The book reads as a sequence of columns, each with a top and bottom half: a two-page spread
+    /// (a landscape photo) has a left and a right column; a single page (portrait photo) has one;
+    /// and a spread zoomed near its center counts as one column too. From a bottom half this goes
+    /// to the top of the next column; from a top half, to the bottom of the previous one. So on a
+    /// spread: left-bottom → right-top and right-top → left-bottom on the same photo, right-bottom →
+    /// the next photo's top, left-top → the previous photo's bottom.
+    ///
+    /// The vertical position is mirrored. Between photos of the same shape, the zoom stays the same
+    /// and the horizontal position is kept relative to the column's outer edge (as with Mirror Zoom).
+    /// Between a single page and a spread, the same fraction of the page's width stays in view,
+    /// centered on the page. Does nothing past the first or last photo.
+    func mirrorZoomDiagonally() {
+        guard let zoomView, let asset = content.asset(at: zoomIndex) else { return }
+        let state = zoomView.zoomState
+        let column = readingColumn(of: asset, atX: state.centerX)
+        let goingForward = state.centerY >= 0.5 // from the bottom half, on to the next column's top
+
+        // Where to go: the other column of this spread, or the nearest column of the next or previous photo.
+        let targetIndex: Int
+        let targetColumn: ReadingColumn
+        switch (column, goingForward) {
+        case (.left, true):
+            (targetIndex, targetColumn) = (zoomIndex, .right)
+        case (.right, false):
+            (targetIndex, targetColumn) = (zoomIndex, .left)
+        default:
+            targetIndex = zoomIndex + (goingForward ? 1 : -1)
+            guard targetIndex >= 0, targetIndex < content.count, let next = content.asset(at: targetIndex) else { return }
+            if !isSpread(next) || (column == .whole && isSpread(asset)) {
+                // A single page; or, from a spread viewed centered, stay centered on the next one.
+                targetColumn = .whole
+            } else {
+                targetColumn = goingForward ? .left : .right
+            }
+        }
+        guard let targetAsset = content.asset(at: targetIndex) else { return }
+
+        let target: ZoomState
+        if isSpread(asset) == isSpread(targetAsset) {
+            // Same shape of photo: the same zoom, mirrored top to bottom, and at the same place
+            // across the column (measured from its outer edge).
+            target = ZoomState(
+                scale: state.scale,
+                centerX: targetColumn.centerX(across: column.positionAcross(state.centerX)),
+                centerY: 1 - state.centerY
+            )
+        } else {
+            // Between a single page and a spread: show the same fraction of the page's width,
+            // centered on the page. E.g. seeing 90% of a portrait page's width → 90% of the left
+            // page of the next spread (45% of the whole photo), centered on that page.
+            let viewWidth = zoomView.bounds.width
+            let shownWidth = fittedWidth(of: asset) * CGFloat(state.scale) * column.widthFraction
+            let shownFraction = shownWidth > 0 ? min(1, viewWidth / shownWidth) : 1
+            let targetColumnWidth = fittedWidth(of: targetAsset) * targetColumn.widthFraction
+            let scale = targetColumnWidth > 0 ? viewWidth / (targetColumnWidth * shownFraction) : CGFloat(state.scale)
+            target = ZoomState(
+                scale: Double(min(max(scale, 1), ZoomedPageView.maxScale)),
+                centerX: targetColumn.centerX(across: 0.5),
+                centerY: 1 - state.centerY
+            )
+        }
+
+        if targetIndex == zoomIndex {
+            zoomView.move(to: target)
+        } else {
+            zoomState = target // `go(to:)` shows the new photo with this zoom
+            onZoomChange?(target)
+            go(to: targetIndex, animated: true)
+        }
+    }
+
+    /// A column of reading on a photo: one page of a spread, or the whole photo.
+    private enum ReadingColumn {
+        case left, right, whole
+
+        /// The column's width as a fraction of the photo's.
+        var widthFraction: CGFloat { self == .whole ? 1 : 0.5 }
+
+        /// Where `x` (a fraction of the photo's width) lies across the column, from its outer
+        /// edge (0) to its inner edge (1), so 0.5 is the column's middle. For the whole photo,
+        /// from its left edge.
+        func positionAcross(_ x: Double) -> Double {
+            switch self {
+            case .left: x / 0.5
+            case .right: (1 - x) / 0.5
+            case .whole: x
+            }
+        }
+
+        /// The photo x for a position across the column (the inverse of `positionAcross`).
+        func centerX(across position: Double) -> Double {
+            let position = min(max(position, 0), 1)
+            switch self {
+            case .left: return position * 0.5
+            case .right: return 1 - position * 0.5
+            case .whole: return position
+            }
+        }
+    }
+
+    /// Whether a photo shows two pages side by side (an open book), judged by its shape.
+    private func isSpread(_ asset: PHAsset) -> Bool {
+        asset.pixelWidth > asset.pixelHeight
+    }
+
+    /// Which column `x` (a fraction of the photo's width) is in. Near the middle of a spread,
+    /// the view takes in both pages, so it counts as one column.
+    private func readingColumn(of asset: PHAsset, atX x: Double) -> ReadingColumn {
+        guard isSpread(asset), abs(x - 0.5) >= 0.1 else { return .whole }
+        return x < 0.5 ? .left : .right
+    }
+
+    /// The photo's width when fitted in the zoomed view (as shown, including any Focus on Text crop).
+    private func fittedWidth(of asset: PHAsset) -> CGFloat {
+        let shape = isTextFocusOn
+            ? TextFocusLoader.shared.focusedPixelSize(of: asset)
+            : CGSize(width: asset.pixelWidth, height: asset.pixelHeight)
+        return shape.aspectFit(in: zoomView?.bounds.size ?? view.bounds.size).width
+    }
+
     func replaceContent(_ newContent: BookContent) {
         guard newContent !== content else { return }
         let currentAssetID = content.assetID(at: zoomView != nil ? zoomIndex : anchorIndex)

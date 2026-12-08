@@ -20,6 +20,7 @@ struct ReaderView: View {
     @State private var showingBookmarks = false
     @State private var jumpRequest: JumpRequest?
     @State private var mirrorRequest: UUID?
+    @State private var diagonalMirrorRequest: UUID?
     @State private var scrubValue: Double = 0
     @State private var isScrubbing = false
     /// In landscape the book uses the full height: no title, and the top controls float over it.
@@ -147,6 +148,7 @@ struct ReaderView: View {
                     bookmarkedAssetIDs: store.bookmarkedIDs(in: bookID),
                     jumpRequest: jumpRequest,
                     mirrorRequest: mirrorRequest,
+                    diagonalMirrorRequest: diagonalMirrorRequest,
                     translateRequest: translateRequest,
                     notes: store.book(withID: bookID)?.translationNotes ?? [],
                     showsNotes: store.book(withID: bookID)?.showsNotes ?? true,
@@ -369,6 +371,17 @@ struct ReaderView: View {
                         }
                         .help(showsTopControls ? "Hide the controls at the top" : "Show the controls at the top")
                     }
+                    // While zoomed: continue reading across the spread, mirrored left↔right and
+                    // top↔bottom (moving to the next or previous photo where needed).
+                    Button {
+                        diagonalMirrorRequest = UUID()
+                    } label: {
+                        Label("Mirror Zoom Diagonally", systemImage: "arrow.up.and.down.and.arrow.left.and.right")
+                            .labelStyle(.iconOnly)
+                    }
+                    .disabled(store.book(withID: bookID)?.zoom == nil)
+                    .help("Zoom into the mirrored place on the facing page, flipped top to bottom")
+                    .accessibilityHint("Moves the zoom to the facing page and the opposite half, going to the next or previous photo when needed")
                     // While zoomed: jump to the same spot on the facing page (mirrored across the photo).
                     Button {
                         mirrorRequest = UUID()
