@@ -42,7 +42,18 @@ final class NotesOverlayView: UIView {
     /// Re-renders the text sharply at the given scale (call when zoomed, since zooming scales the
     /// view up rather than redrawing it).
     func setRenderScale(_ scale: CGFloat) {
+        renderScale = scale
+        applyRenderScale()
+    }
+
+    /// The scale from `setRenderScale`, if any. Re-applied after each layout, since new notes'
+    /// labels are only set up then (otherwise a new note stays blurry until the next zoom).
+    private var renderScale: CGFloat?
+
+    private func applyRenderScale() {
+        guard let scale = renderScale else { return }
         for button in noteViews.values {
+            button.layoutIfNeeded() // so the title label exists and has its text
             button.contentScaleFactor = scale
             button.titleLabel?.contentScaleFactor = scale
             button.titleLabel?.layer.contentsScale = scale
@@ -184,6 +195,7 @@ final class NotesOverlayView: UIView {
             // The note's bottom sits just above the line, so extra lines stack upward.
             button.frame = CGRect(x: x, y: lineTop - size.height, width: size.width, height: size.height)
         }
+        applyRenderScale()
     }
 }
 
