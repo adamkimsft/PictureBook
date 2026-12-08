@@ -88,6 +88,9 @@ struct ReaderView: View {
         .safeAreaInset(edge: .bottom, spacing: isLandscape ? 0 : nil) {
             if !isLandscape { bottomBar }
         }
+        // Don't resize for the keyboard (shown while editing a note): resizing re-fits the zoomed
+        // photo, losing the zoom and position. The Edit Note alert floats above the reader anyway.
+        .ignoresSafeArea(.keyboard)
         // Landscape: hide the home indicator while reading (as video players do), since the
         // bottom strip sits in its area. A first swipe up then only reveals the indicator,
         // so dragging the slider near the edge doesn't send you home.
