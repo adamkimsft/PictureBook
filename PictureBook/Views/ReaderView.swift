@@ -48,6 +48,10 @@ struct ReaderView: View {
             .toolbar(isLandscape && !showsTopControls ? .hidden : .visible, for: .navigationBar)
             .toolbar { toolbarContent }
             .safeAreaInset(edge: .bottom) { bottomBar }
+            // Landscape: hide the home indicator while reading (as video players do), since the
+            // bottom strip extends into its area. A first swipe up then only reveals the indicator,
+            // so dragging the slider near the edge doesn't send you home.
+            .persistentSystemOverlays(isLandscape ? .hidden : .automatic)
             .sheet(isPresented: $showingBookmarks) {
                 if let content {
                     BookmarksView(bookID: bookID, content: content) { index in
@@ -301,8 +305,14 @@ struct ReaderView: View {
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 10)
+            .padding(.top, isLandscape ? 6 : 10)
+            // Landscape: 9 points more below, to keep the slider's thumb clear of the home
+            // indicator's touch area at the bottom center.
+            .padding(.bottom, isLandscape ? 6 + 9 : 10)
             .background(.bar)
+            // Landscape: a thinner strip. It sits in the home indicator's area rather than above it
+            // (the indicator is hidden; see body).
+            .ignoresSafeArea(.container, edges: isLandscape ? .bottom : [])
         }
     }
 
