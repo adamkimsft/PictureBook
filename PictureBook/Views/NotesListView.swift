@@ -134,19 +134,23 @@ struct NotesListView: View {
         .presentationDetents([.medium, .large])
     }
 
-    /// A note on one page turns straight to it; on several, a menu asks which page.
+    /// A note on one page turns straight to it; on several, a menu asks which page. Either way,
+    /// the text and the note can be copied (from that menu, or by touching and holding).
     @ViewBuilder
     private func row(for entry: Entry) -> some View {
         if entry.pages.count > 1 {
             Menu {
-                ForEach(entry.pages, id: \.self) { index in
-                    Button("Go to Page \(index + 1)") { onSelect(index) }
+                Section {
+                    ForEach(entry.pages, id: \.self) { index in
+                        Button("Go to Page \(index + 1)") { onSelect(index) }
+                    }
                 }
+                copyButtons(for: entry)
             } label: {
                 label(for: entry)
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Shows the pages it's on")
+            .accessibilityHint("Shows the pages it's on, and options to copy")
         } else if let index = entry.pages.first {
             Button {
                 onSelect(index)
@@ -154,7 +158,23 @@ struct NotesListView: View {
                 label(for: entry)
             }
             .buttonStyle(.plain)
+            .contextMenu { copyButtons(for: entry) }
             .accessibilityHint("Turns to page \(index + 1)")
+        }
+    }
+
+    private func copyButtons(for entry: Entry) -> some View {
+        Section {
+            Button {
+                UIPasteboard.general.string = entry.sourceText
+            } label: {
+                Label("Copy Text", systemImage: "doc.on.doc")
+            }
+            Button {
+                UIPasteboard.general.string = entry.translatedText
+            } label: {
+                Label("Copy Note", systemImage: "character.bubble")
+            }
         }
     }
 
