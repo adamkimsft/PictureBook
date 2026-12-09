@@ -1,0 +1,138 @@
+import SwiftUI
+
+/// Lists a book's translation notes, each with the text it's attached to and the pages it's on.
+/// The same note on the same words (reused across pages) is listed once. Tapping one turns to its
+/// page, or, if it's on several, offers a choice of page.
+struct NotesListView: View {
+    let bookID: String
+    let content: BookContent
+    let onSelect: (Int) -> Void
+
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    /// One note, wherever it appears: the same words (see `TranslationNote.matchKey`) with the same note text.
+    private struct Entry: Identifiable {
+        let sourceText: String
+        let translatedText: String
+        /// Page indexes it's on, in order, each listed once.
+        let pages: [Int]
+        /// Every note it stands for (one per place it appears).
+        let noteIDs: [UUID]
+        let id: String
+    }
+
+    /// The notes in reading order: by first page, then top to bottom and left to right.
+    private var entries: [Entry] {
+        let notes = store.book(withID: bookID)?.translationNotes ?? []
+        let placed = notes.compactMap { note in
+            content.index(ofAssetID: note.assetID).map { (index: $0, note: note) }
+        }
+        .sorted { ($0.index, $0.note.rect.minY, $0.note.rect.minX) < ($1.index, $1.note.rect.minY, $1.note.rect.minX) }
+
+        var order: [String] = []
+        var groups: [String: [(index: Int, note: TranslationNote)]] = [:]
+        for item in placed {
+            let key = TranslationNote.matchKey(item.note.sourceText) + "\n" + item.note.translatedText
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(item)
+        }
+        return order.compactMap { key in
+            guard let items = groups[key], let first = items.first else { return nil }
+            var seen = Set<Int>()
+            return Entry(
+                sourceText: first.note.sourceText,
+                translatedText: first.note.translatedText,
+                pages: items.map(\.index).filter { seen.insert($0).inserted }.sorted(),
+                noteIDs: items.map(\.note.id),
+                id: key
+            )
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            let items = entries
+            Group {
+                if items.isEmpty {
+                    ContentUnavailableView(
+                        "No Notes",
+                        systemImage: "character.bubble",
+                        description: Text("Select text with Live Text, then tap Translate Here to add a note.")
+                    )
+                } else {
+                    List {
+                        ForEach(items) { entry in
+                            row(for: entry)
+                        }
+                        .onDelete { offsets in
+                            for noteID in offsets.flatMap({ items[$0].noteIDs }) {
+                                store.apply(.delete(noteID), in: bookID)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Notes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+                if !items.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) { EditButton() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    /// A note on one page turns straight to it; on several, a menu asks which page.
+    @ViewBuilder
+    private func row(for entry: Entry) -> some View {
+        if entry.pages.count > 1 {
+            Menu {
+                ForEach(entry.pages, id: \.self) { index in
+                    Button("Go to Page \(index + 1)") { onSelect(index) }
+                }
+            } label: {
+                label(for: entry)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows the pages it's on")
+        } else if let index = entry.pages.first {
+            Button {
+                onSelect(index)
+            } label: {
+                label(for: entry)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Turns to page \(index + 1)")
+        }
+    }
+
+    private func label(for entry: Entry) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.sourceText)
+                    .font(.system(.body, design: .serif))
+                Text(entry.translatedText)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(pagesLabel(entry.pages))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    /// "Page 3" or "Pages 3, 7, 12".
+    private func pagesLabel(_ pages: [Int]) -> String {
+        let numbers = pages.map { String($0 + 1) }.joined(separator: ", ")
+        return pages.count == 1 ? "Page \(numbers)" : "Pages \(numbers)"
+    }
+}

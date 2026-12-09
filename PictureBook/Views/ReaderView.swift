@@ -18,6 +18,7 @@ struct ReaderView: View {
     @State private var visiblePages: [Int] = []
     @State private var isLiveTextMode = false
     @State private var showingBookmarks = false
+    @State private var showingNotes = false
     @State private var jumpRequest: JumpRequest?
     @State private var mirrorRequest: UUID?
     @State private var diagonalMirrorRequest: UUID?
@@ -99,6 +100,15 @@ struct ReaderView: View {
             if let content {
                 BookmarksView(bookID: bookID, content: content) { index in
                     showingBookmarks = false
+                    isLiveTextMode = false
+                    jumpRequest = JumpRequest(index: index)
+                }
+            }
+        }
+        .sheet(isPresented: $showingNotes) {
+            if let content {
+                NotesListView(bookID: bookID, content: content) { index in
+                    showingNotes = false
                     isLiveTextMode = false
                     jumpRequest = JumpRequest(index: index)
                 }
@@ -310,6 +320,11 @@ struct ReaderView: View {
                         showingBookmarks = true
                     } label: {
                         Label("Bookmarks", systemImage: "list.bullet")
+                    }
+                    Button {
+                        showingNotes = true
+                    } label: {
+                        Label("Notes", systemImage: "character.bubble")
                     }
                     Button {
                         isLiveTextMode = false
