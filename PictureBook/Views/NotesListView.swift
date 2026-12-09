@@ -10,6 +10,23 @@ struct NotesListView: View {
 
     @Environment(LibraryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("notesSortOrder") private var sortOrder: SortOrder = .page
+
+    enum SortOrder: String, CaseIterable, Identifiable {
+        /// Reading order: by first page, then top to bottom and left to right.
+        case page
+        /// Alphabetically by the text the note is attached to.
+        case text
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .page: "Page"
+            case .text: "Text"
+            }
+        }
+    }
 
     /// One note, wherever it appears: the same words (see `TranslationNote.matchKey`) with the same note text.
     private struct Entry: Identifiable {
@@ -22,8 +39,27 @@ struct NotesListView: View {
         let id: String
     }
 
-    /// The notes in reading order: by first page, then top to bottom and left to right.
+    /// The notes, in `sortOrder`.
     private var entries: [Entry] {
+        let byPage = entriesInReadingOrder
+        switch sortOrder {
+        case .page:
+            return byPage
+        case .text:
+            // Ties (the same words with different notes) keep reading order.
+            return byPage.enumerated().sorted { a, b in
+                switch a.element.sourceText.localizedStandardCompare(b.element.sourceText) {
+                case .orderedAscending: true
+                case .orderedDescending: false
+                case .orderedSame: a.offset < b.offset
+                }
+            }
+            .map(\.element)
+        }
+    }
+
+    /// The notes in reading order: by first page, then top to bottom and left to right.
+    private var entriesInReadingOrder: [Entry] {
         let notes = store.book(withID: bookID)?.translationNotes ?? []
         let placed = notes.compactMap { note in
             content.index(ofAssetID: note.assetID).map { (index: $0, note: note) }
@@ -81,6 +117,17 @@ struct NotesListView: View {
                 }
                 if !items.isEmpty {
                     ToolbarItem(placement: .topBarLeading) { EditButton() }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Picker("Sort By", selection: $sortOrder) {
+                                ForEach(SortOrder.allCases) { order in
+                                    Text(order.title).tag(order)
+                                }
+                            }
+                        } label: {
+                            Label("Sort By", systemImage: "arrow.up.arrow.down")
+                        }
+                    }
                 }
             }
         }
