@@ -1,3 +1,4 @@
+import Photos
 import SwiftUI
 
 /// Chooses which notes to quiz on.
@@ -104,6 +105,10 @@ struct QuizView: View {
                 VStack(spacing: 16) {
                     Text(entry.sourceText)
                         .font(.system(.title, design: .serif))
+                    if let note = hintNote(for: entry) {
+                        QuizHintView(assetID: note.assetID, wordRect: note.rect)
+                            .id(note.id) // a fresh hint (and load) for each question
+                    }
                     if isRevealed {
                         Divider()
                         Text(entry.translatedText)
@@ -196,9 +201,123 @@ struct QuizView: View {
         position += 1
     }
 
+    /// The note whose place on the page is used for the hint (the first place the words appear).
+    private func hintNote(for entry: NoteEntry) -> TranslationNote? {
+        let notes = store.book(withID: bookID)?.translationNotes ?? []
+        return entry.noteIDs.lazy.compactMap { id in notes.first { $0.id == id } }.first
+    }
+
     /// "Page 3" or "Pages 3, 7, 12".
     private func pagesLabel(_ pages: [Int]) -> String {
         let numbers = pages.map { String($0 + 1) }.joined(separator: ", ")
         return pages.count == 1 ? "Page \(numbers)" : "Pages \(numbers)"
+    }
+}
+
+/// A hint for a quiz question: a strip of the photo around the note's words, about half the
+/// line they're on, with the words lightly highlighted. It's cut from the photo itself, so the
+/// note (drawn over the page by the reader) never shows in it.
+struct QuizHintView: View {
+    let assetID: String
+    /// Where the words are, as fractions of the photo (top-left origin).
+    let wordRect: CGRect
+
+    @Environment(PhotoLibraryService.self) private var photos
+    @State private var image: UIImage?
+    @State private var isUnavailable = false
+
+    var body: some View {
+        if !isUnavailable {
+            Group {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .accessibilityLabel("Hint: the words in their line on the page")
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
+            .task(id: assetID) { await load() }
+        }
+    }
+
+    /// Shows a quick, rough strip first, then the sharp one once the full photo arrives.
+    private func load() async {
+        image = nil
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject else {
+            isUnavailable = true
+            return
+        }
+        let aspect = Double(asset.pixelWidth) / Double(max(1, asset.pixelHeight))
+        let textArea = TextFocusLoader.shared.focusCrop(for: asset)
+        var strip: CGRect?
+        for await photo in photos.thumbnails(for: asset, targetSize: CGSize(width: 2400, height: 2400)) {
+            // A quick preview can come in a different shape than the photo (a square crop, say);
+            // the strip's position would be wrong in it, so wait for one of the right shape.
+            guard photo.size.height > 0, abs(photo.size.width / photo.size.height - aspect) < aspect * 0.02 else { continue }
+            // Worked out once, from the first usable image: where the fold is, if it's a spread.
+            let area = strip ?? Self.stripRect(
+                around: wordRect, photoAspect: aspect, textArea: textArea,
+                fold: photo.imageOrientation == .up ? photo.cgImage.flatMap(SpreadDetector.gutterPosition) : nil
+            )
+            strip = area
+            image = Self.crop(photo, to: area, highlighting: wordRect)
+        }
+        if strip == nil { isUnavailable = true }
+    }
+
+    /// How wide the strip is, in heights of the words' line: about half a printed line.
+    static let stripWidthInLineHeights = 14.0
+    /// The least the strip shows on each side of the words, in line heights.
+    static let minimumContextInLineHeights = 3.0
+
+    /// The part of the photo to show, as fractions of it: the words' line, a little taller, and
+    /// about half a printed line wide, centered on the words. Sized from the height of the words'
+    /// line, so it's the same amount of text however the photo was taken. Kept within the
+    /// page's text area when that's known (so no hand shows), on the words' side of the fold
+    /// of a two-page spread (`fold`, a fraction of the width), and within the photo.
+    static func stripRect(around word: CGRect, photoAspect: Double, textArea: CGRect?, fold: Double? = nil) -> CGRect {
+        // The line's height as a fraction of the photo's width.
+        let lineHeight = word.height / max(photoAspect, 0.01)
+        let width = min(1, max(lineHeight * stripWidthInLineHeights,
+                               word.width + 2 * lineHeight * minimumContextInLineHeights))
+        var left = 0.0, right = 1.0
+        if let textArea, textArea.minX <= word.minX, textArea.maxX >= word.maxX {
+            left = textArea.minX
+            right = textArea.maxX
+        }
+        if let fold {
+            if word.maxX <= fold { right = min(right, fold) } else if word.minX >= fold { left = max(left, fold) }
+        }
+        // Too narrow a space for the strip (a word right beside the fold, say): ignore the limits.
+        if right - left < width {
+            left = 0
+            right = 1
+        }
+        let x = max(left, min(word.midX - width / 2, right - width))
+        let padding = word.height * 0.35
+        let top = max(0, word.minY - padding), bottom = min(1, word.maxY + padding)
+        return CGRect(x: x, y: top, width: width, height: bottom - top)
+    }
+
+    /// Cuts `strip` (fractions) out of the photo, with a light highlight over the words.
+    static func crop(_ photo: UIImage, to strip: CGRect, highlighting word: CGRect) -> UIImage {
+        let size = photo.size
+        func scaled(_ rect: CGRect) -> CGRect {
+            CGRect(x: rect.minX * size.width, y: rect.minY * size.height,
+                   width: rect.width * size.width, height: rect.height * size.height)
+        }
+        let area = scaled(strip)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = photo.scale
+        return UIGraphicsImageRenderer(size: area.size, format: format).image { context in
+            photo.draw(at: CGPoint(x: -area.minX, y: -area.minY))
+            UIColor.systemYellow.withAlphaComponent(0.35).setFill()
+            context.fill(scaled(word).offsetBy(dx: -area.minX, dy: -area.minY), blendMode: .multiply)
+        }
     }
 }
