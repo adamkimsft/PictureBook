@@ -24,10 +24,32 @@ struct BookRecord: Codable, Identifiable, Hashable {
     var notes: [TranslationNote]? = nil
     /// Whether translation notes are hidden (they're shown by default).
     var notesHidden: Bool? = nil
+    /// Quiz history for this book's notes, keyed by `NoteEntry.id` (the words and their note).
+    var quiz: [String: QuizRecord]? = nil
 
     var isTextFocusOn: Bool { textFocus ?? false }
     var translationNotes: [TranslationNote] { notes ?? [] }
     var showsNotes: Bool { !(notesHidden ?? false) }
+    var quizRecords: [String: QuizRecord] { quiz ?? [:] }
+}
+
+/// How the reader has done when quizzed on one note.
+struct QuizRecord: Codable, Hashable {
+    /// The latest answers, oldest first (`true` when answered correctly), at most `historyLength`.
+    var results: [Bool] = []
+    /// Left out of quizzes, for a note that isn't a translation.
+    /// Optional so records saved before this existed still load.
+    var isExcluded: Bool? = nil
+
+    /// How many recent answers are kept.
+    static let historyLength = 10
+
+    var excluded: Bool { isExcluded ?? false }
+
+    /// The share of recent answers that were correct, or `nil` if never asked.
+    var correctShare: Double? {
+        results.isEmpty ? nil : Double(results.filter { $0 }.count) / Double(results.count)
+    }
 }
 
 /// A translation shown on a photo just above the text it translates.

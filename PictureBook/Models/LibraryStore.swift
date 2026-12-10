@@ -120,6 +120,28 @@ final class LibraryStore {
         update(bookID) { $0.notesHidden = !shows }
     }
 
+    // MARK: Quiz
+
+    /// Adds an answer to a note's quiz history, keeping the latest `QuizRecord.historyLength`.
+    func recordQuizAnswer(correct: Bool, for key: String, in bookID: String) {
+        updateQuizRecord(key, in: bookID) { record in
+            record.results.append(correct)
+            record.results = Array(record.results.suffix(QuizRecord.historyLength))
+        }
+    }
+
+    func setQuizExcluded(_ excluded: Bool, for key: String, in bookID: String) {
+        updateQuizRecord(key, in: bookID) { $0.isExcluded = excluded }
+    }
+
+    private func updateQuizRecord(_ key: String, in bookID: String, _ mutate: (inout QuizRecord) -> Void) {
+        update(bookID) { book in
+            var records = book.quiz ?? [:]
+            mutate(&records[key, default: QuizRecord()])
+            book.quiz = records
+        }
+    }
+
     // MARK: Zoom
 
     func setZoom(_ zoom: ZoomState?, for bookID: String) {

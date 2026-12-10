@@ -1,5 +1,46 @@
 import SwiftUI
 
+/// One note, wherever it appears: the same words (see `TranslationNote.matchKey`) with the same
+/// note text. Used by the Notes list and the quiz.
+struct NoteEntry: Identifiable {
+    let sourceText: String
+    let translatedText: String
+    /// Page indexes it's on, in order, each listed once.
+    let pages: [Int]
+    /// Every note it stands for (one per place it appears).
+    let noteIDs: [UUID]
+    /// The words and the note; also the key for its quiz history.
+    let id: String
+
+    /// A book's notes, in reading order: by first page, then top to bottom and left to right.
+    @MainActor
+    static func inReadingOrder(_ notes: [TranslationNote], in content: BookContent) -> [NoteEntry] {
+        let placed = notes.compactMap { note in
+            content.index(ofAssetID: note.assetID).map { (index: $0, note: note) }
+        }
+        .sorted { ($0.index, $0.note.rect.minY, $0.note.rect.minX) < ($1.index, $1.note.rect.minY, $1.note.rect.minX) }
+
+        var order: [String] = []
+        var groups: [String: [(index: Int, note: TranslationNote)]] = [:]
+        for item in placed {
+            let key = TranslationNote.matchKey(item.note.sourceText) + "\n" + item.note.translatedText
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(item)
+        }
+        return order.compactMap { key in
+            guard let items = groups[key], let first = items.first else { return nil }
+            var seen = Set<Int>()
+            return NoteEntry(
+                sourceText: first.note.sourceText,
+                translatedText: first.note.translatedText,
+                pages: items.map(\.index).filter { seen.insert($0).inserted }.sorted(),
+                noteIDs: items.map(\.note.id),
+                id: key
+            )
+        }
+    }
+}
+
 /// Lists a book's translation notes, each with the text it's attached to and the pages it's on.
 /// The same note on the same words (reused across pages) is listed once. Tapping one turns to its
 /// page, or, if it's on several, offers a choice of page.
@@ -28,20 +69,9 @@ struct NotesListView: View {
         }
     }
 
-    /// One note, wherever it appears: the same words (see `TranslationNote.matchKey`) with the same note text.
-    private struct Entry: Identifiable {
-        let sourceText: String
-        let translatedText: String
-        /// Page indexes it's on, in order, each listed once.
-        let pages: [Int]
-        /// Every note it stands for (one per place it appears).
-        let noteIDs: [UUID]
-        let id: String
-    }
-
     /// The notes, in `sortOrder`.
-    private var entries: [Entry] {
-        let byPage = entriesInReadingOrder
+    private var entries: [NoteEntry] {
+        let byPage = NoteEntry.inReadingOrder(store.book(withID: bookID)?.translationNotes ?? [], in: content)
         switch sortOrder {
         case .page:
             return byPage
@@ -55,34 +85,6 @@ struct NotesListView: View {
                 }
             }
             .map(\.element)
-        }
-    }
-
-    /// The notes in reading order: by first page, then top to bottom and left to right.
-    private var entriesInReadingOrder: [Entry] {
-        let notes = store.book(withID: bookID)?.translationNotes ?? []
-        let placed = notes.compactMap { note in
-            content.index(ofAssetID: note.assetID).map { (index: $0, note: note) }
-        }
-        .sorted { ($0.index, $0.note.rect.minY, $0.note.rect.minX) < ($1.index, $1.note.rect.minY, $1.note.rect.minX) }
-
-        var order: [String] = []
-        var groups: [String: [(index: Int, note: TranslationNote)]] = [:]
-        for item in placed {
-            let key = TranslationNote.matchKey(item.note.sourceText) + "\n" + item.note.translatedText
-            if groups[key] == nil { order.append(key) }
-            groups[key, default: []].append(item)
-        }
-        return order.compactMap { key in
-            guard let items = groups[key], let first = items.first else { return nil }
-            var seen = Set<Int>()
-            return Entry(
-                sourceText: first.note.sourceText,
-                translatedText: first.note.translatedText,
-                pages: items.map(\.index).filter { seen.insert($0).inserted }.sorted(),
-                noteIDs: items.map(\.note.id),
-                id: key
-            )
         }
     }
 
@@ -137,7 +139,7 @@ struct NotesListView: View {
     /// A note on one page turns straight to it; on several, a menu asks which page. Either way,
     /// the text and the note can be copied (from that menu, or by touching and holding).
     @ViewBuilder
-    private func row(for entry: Entry) -> some View {
+    private func row(for entry: NoteEntry) -> some View {
         if entry.pages.count > 1 {
             Menu {
                 Section {
@@ -146,6 +148,7 @@ struct NotesListView: View {
                     }
                 }
                 copyButtons(for: entry)
+                quizButton(for: entry)
             } label: {
                 label(for: entry)
             }
@@ -158,12 +161,15 @@ struct NotesListView: View {
                 label(for: entry)
             }
             .buttonStyle(.plain)
-            .contextMenu { copyButtons(for: entry) }
+            .contextMenu {
+                copyButtons(for: entry)
+                quizButton(for: entry)
+            }
             .accessibilityHint("Turns to page \(index + 1)")
         }
     }
 
-    private func copyButtons(for entry: Entry) -> some View {
+    private func copyButtons(for entry: NoteEntry) -> some View {
         Section {
             Button {
                 UIPasteboard.general.string = entry.sourceText
@@ -178,7 +184,22 @@ struct NotesListView: View {
         }
     }
 
-    private func label(for entry: Entry) -> some View {
+    private func isExcludedFromQuiz(_ entry: NoteEntry) -> Bool {
+        store.book(withID: bookID)?.quizRecords[entry.id]?.excluded ?? false
+    }
+
+    /// Leaves the note out of quizzes (or brings it back), for notes that aren't translations.
+    private func quizButton(for entry: NoteEntry) -> some View {
+        let excluded = isExcludedFromQuiz(entry)
+        return Button {
+            store.setQuizExcluded(!excluded, for: entry.id, in: bookID)
+        } label: {
+            Label(excluded ? "Include in Quizzes" : "Leave Out of Quizzes",
+                  systemImage: excluded ? "checkmark.circle" : "nosign")
+        }
+    }
+
+    private func label(for entry: NoteEntry) -> some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.sourceText)
@@ -186,6 +207,11 @@ struct NotesListView: View {
                 Text(entry.translatedText)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                if isExcludedFromQuiz(entry) {
+                    Text("Not in quizzes")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
             }
             Spacer()
             Text(pagesLabel(entry.pages))

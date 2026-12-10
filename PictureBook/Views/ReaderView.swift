@@ -19,6 +19,7 @@ struct ReaderView: View {
     @State private var isLiveTextMode = false
     @State private var showingBookmarks = false
     @State private var showingNotes = false
+    @State private var showingQuiz = false
     @State private var jumpRequest: JumpRequest?
     @State private var mirrorRequest: UUID?
     @State private var diagonalMirrorRequest: UUID?
@@ -112,6 +113,11 @@ struct ReaderView: View {
                     isLiveTextMode = false
                     jumpRequest = JumpRequest(index: index)
                 }
+            }
+        }
+        .sheet(isPresented: $showingQuiz) {
+            if let content {
+                QuizView(bookID: bookID, content: content, currentPage: visiblePages.first ?? startIndex)
             }
         }
         .photosPicker(isPresented: $showingPhotoPicker, selection: $pickedPhoto, matching: .images, photoLibrary: .shared())
@@ -331,6 +337,13 @@ struct ReaderView: View {
                         showingNotes = true
                     } label: {
                         Label("Notes", systemImage: "character.bubble")
+                    }
+                    if !(store.book(withID: bookID)?.translationNotes.isEmpty ?? true) {
+                        Button {
+                            showingQuiz = true
+                        } label: {
+                            Label("Quiz Me", systemImage: "questionmark.bubble")
+                        }
                     }
                     Button {
                         isLiveTextMode = false
