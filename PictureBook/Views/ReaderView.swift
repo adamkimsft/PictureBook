@@ -461,6 +461,7 @@ struct ReaderView: View {
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .fixedSize()
+                        .accessibilityLabel(pageLabel(total: content.count, showsTotal: true))
                     if isLandscape {
                         Button {
                             withAnimation { showsTopControls.toggle() }
@@ -511,10 +512,13 @@ struct ReaderView: View {
         jumpRequest = JumpRequest(index: step > 0 ? last + 1 : first - 1)
     }
 
-    private func pageLabel(total: Int) -> String {
-        if isScrubbing { return "Page \(Int(scrubValue.rounded()) + 1) of \(total)" }
+    /// The page number(s) shown in the bottom bar. In portrait, where the bar is narrow, the
+    /// total is left out unless `showsTotal` asks for it (as for VoiceOver).
+    private func pageLabel(total: Int, showsTotal: Bool = false) -> String {
+        let ofTotal = isLandscape || showsTotal ? " of \(total)" : ""
+        if isScrubbing { return "Page \(Int(scrubValue.rounded()) + 1)\(ofTotal)" }
         guard let first = visiblePages.first, let last = visiblePages.last else { return " " }
-        return first == last ? "Page \(first + 1) of \(total)" : "Pages \(first + 1)–\(last + 1) of \(total)"
+        return first == last ? "Page \(first + 1)\(ofTotal)" : "Pages \(first + 1)–\(last + 1)\(ofTotal)"
     }
 
     // MARK: Loading & persistence
