@@ -99,8 +99,6 @@ struct QuizView: View {
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(.secondary)
 
-            // A tap anywhere on the card shows the note. (A tap gesture rather than a button, so
-            // the hint inside can be slid sideways.)
             VStack(spacing: 16) {
                 Text(entry.sourceText)
                     .font(.system(.title, design: .serif))
@@ -114,9 +112,11 @@ struct QuizView: View {
                     Text(entry.translatedText)
                         .font(.title2)
                 } else {
-                    Text("Tap to show the note")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    Button("Show Note") {
+                        withAnimation { isRevealed = true }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                 }
             }
             .multilineTextAlignment(.center)
@@ -124,12 +124,6 @@ struct QuizView: View {
             .frame(maxWidth: .infinity, minHeight: 200)
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16))
             .clipShape(RoundedRectangle(cornerRadius: 16))
-            .contentShape(RoundedRectangle(cornerRadius: 16))
-            .onTapGesture { withAnimation { isRevealed = true } }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(isRevealed ? [] : .isButton)
-            .accessibilityHint(isRevealed ? "" : "Shows the note")
-            .accessibilityAction { withAnimation { isRevealed = true } }
 
             Text(pagesLabel(entry.pages))
                 .font(.caption.monospacedDigit())
@@ -232,7 +226,7 @@ struct QuizHintView: View {
     @State private var wordPosition = 0.5
 
     /// The strip's height on screen, in points.
-    static let height = 58.0
+    static let height = 64.0
 
     var body: some View {
         if !isUnavailable {
