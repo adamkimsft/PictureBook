@@ -315,6 +315,12 @@ struct ReaderView: View {
                             Label("Show Notes", systemImage: "character.bubble")
                         }
                     }
+                    Button {
+                        rotate(toLandscape: !isLandscape)
+                    } label: {
+                        Label(isLandscape ? "Rotate to Portrait" : "Rotate to Landscape",
+                              systemImage: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+                    }
                     Divider()
                     Button {
                         showingBookmarks = true
@@ -510,6 +516,18 @@ struct ReaderView: View {
     private func turnPage(by step: Int) {
         guard let first = visiblePages.first, let last = visiblePages.last else { return }
         jumpRequest = JumpRequest(index: step > 0 ? last + 1 : first - 1)
+    }
+
+    /// Turns the screen to landscape or portrait without turning the phone, for when it's lying
+    /// nearly flat and doesn't notice being turned. Not a lock: holding the phone upright in
+    /// the other orientation still rotates the screen as usual.
+    private func rotate(toLandscape: Bool) {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        scene?.requestGeometryUpdate(.iOS(interfaceOrientations: toLandscape ? .landscape : .portrait)) { error in
+            AppLog.log("Couldn't rotate the screen: \(error.localizedDescription)")
+        }
     }
 
     /// The page number(s) shown in the bottom bar. In portrait, where the bar is narrow, the
