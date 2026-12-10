@@ -405,14 +405,72 @@ enum TextFocus {
         let feathered = windowSums(grown, width: columns, height: height, radius: radius)
         func windowCount(_ i: Int, _ n: Int) -> Float { Float(min(i + radius, n - 1) - max(i - radius, 0) + 1) }
 
+        // How much to paint each cell. Crisp details on the finger (a nail's rim, its outline)
+        // are painted too: only the margin outside the text area is touched, so no text is at risk.
+        var alphas = [Double](repeating: 0, count: columns * height)
         for y in 0..<height {
-            let color = paper(at: y)
             let rows = windowCount(y, height)
-            // Crisp details on the finger (a nail's rim, its outline) are painted too: only the
-            // margin outside the text block is touched, so no text is at risk.
             for c in 0..<columns where isMargin(c, y) {
                 let alpha = Double(feathered[y * columns + c] / (rows * windowCount(c, columns)))
-                guard alpha > 0.001 else { continue }
+                if alpha > 0.001 { alphas[y * columns + c] = alpha }
+            }
+        }
+
+        /// The average color of the paper in `rows` around grid column `c`: pixels near the
+        /// side's paper color in brightness and hue, so letters, shadows beyond the page's edge,
+        /// and fingers are left out. `nil` if too few qualify.
+        let sampleRows = max(3, padding)
+        func paperNearby(_ rows: Range<Int>, _ c: Int) -> (r: Double, g: Double, b: Double)? {
+            let reference = paper(at: rows.lowerBound)
+            let darkest = (0.299 * reference.r + 0.587 * reference.g + 0.114 * reference.b) * 0.6
+            let reddest = redness(reference.r, reference.g, reference.b) + rednessMargin
+            var sum = (r: 0.0, g: 0.0, b: 0.0), count = 0
+            for y in rows {
+                for nearby in max(0, c - 3)...min(columns - 1, c + 3) {
+                    let i = (y * width + photoX(nearby)) * 4
+                    let r = Double(pixels[i]), g = Double(pixels[i + 1]), b = Double(pixels[i + 2])
+                    guard 0.299 * r + 0.587 * g + 0.114 * b >= darkest, redness(r, g, b) <= reddest else { continue }
+                    sum.r += r
+                    sum.g += g
+                    sum.b += b
+                    count += 1
+                }
+            }
+            guard count >= rows.count * 3 else { return nil }
+            return (sum.r / Double(count), sum.g / Double(count), sum.b / Double(count))
+        }
+
+        // The color to paint with, taken from the page right beside the finger: for each column,
+        // the paper just above and just below each painted stretch, blended across it. This
+        // keeps the page's own shading and tint. Where there's no clean paper above or below
+        // (a finger running off the photo's edge), the side's paper color is used instead.
+        // Worked out in full before painting, so painted pixels are never sampled.
+        var fills = [(r: Double, g: Double, b: Double)](repeating: (0, 0, 0), count: columns * height)
+        for c in 0..<columns {
+            var y = 0
+            while y < height {
+                guard alphas[y * columns + c] > 0 else { y += 1; continue }
+                let start = y
+                while y < height, alphas[y * columns + c] > 0 { y += 1 }
+                let end = y
+                let above = start > 0 ? paperNearby(max(0, start - sampleRows)..<start, c) : nil
+                let below = end < height ? paperNearby(end..<min(height, end + sampleRows), c) : nil
+                for row in start..<end {
+                    let fallback = paper(at: row)
+                    let top = above ?? below ?? fallback, bottom = below ?? above ?? fallback
+                    let t = end - start > 1 ? Double(row - start) / Double(end - 1 - start) : 0.5
+                    fills[row * columns + c] = (top.r + (bottom.r - top.r) * t,
+                                                top.g + (bottom.g - top.g) * t,
+                                                top.b + (bottom.b - top.b) * t)
+                }
+            }
+        }
+
+        for y in 0..<height {
+            for c in 0..<columns {
+                let alpha = alphas[y * columns + c]
+                guard alpha > 0 else { continue }
+                let color = fills[y * columns + c]
                 let i = (y * width + photoX(c)) * 4
                 pixels[i] = UInt8(Double(pixels[i]) * (1 - alpha) + color.r * alpha)
                 pixels[i + 1] = UInt8(Double(pixels[i + 1]) * (1 - alpha) + color.g * alpha)
