@@ -133,9 +133,9 @@ enum TextFocus {
 
     /// Paints over fingers in the strips between each side edge and the text.
     ///
-    /// Row by row, the left strip runs from the edge to just before that row's first line of text
-    /// (the right strip likewise), capped at a fraction of the width so illustrations set into the
-    /// text aren't affected.
+    /// The strips stop at the sides of the text block's rectangle, on every row. A thumb that
+    /// reaches into the rectangle is painted out only up to its edge; the part inside is left as
+    /// photographed, so nothing within the text area (letters, pictures) is ever covered.
     private static func cleanMargins(_ pixels: UnsafeMutablePointer<UInt8>, width: Int, height: Int, lines: [CGRect]) {
         guard let first = lines.first else { return }
         let lineHeight = lines.map(\.height).sorted()[lines.count / 2]
@@ -144,23 +144,9 @@ enum TextFocus {
         guard stripWidth >= 4, height >= 4 else { return }
         let block = lines.dropFirst().reduce(first) { $0.union($1) }
 
-        // How far each row's strips reach in from the edges.
-        var leftReach = [Int](repeating: 0, count: height)
-        var rightReach = [Int](repeating: width, count: height)
-        for y in 0..<height {
-            let row = Double(y)
-            var textLeft = Double.infinity, textRight = -Double.infinity
-            for line in lines where row >= line.minY - lineHeight * 0.5 && row <= line.maxY + lineHeight * 0.5 {
-                textLeft = min(textLeft, line.minX)
-                textRight = max(textRight, line.maxX)
-            }
-            if textLeft == .infinity {
-                textLeft = block.minX
-                textRight = block.maxX
-            }
-            leftReach[y] = min(stripWidth, max(0, Int(textLeft) - padding))
-            rightReach[y] = max(width - stripWidth, min(width, Int(textRight) + padding))
-        }
+        // How far the strips reach in from the edges: up to the text block's sides.
+        let leftReach = [Int](repeating: min(stripWidth, max(0, Int(block.minX))), count: height)
+        let rightReach = [Int](repeating: max(width - stripWidth, min(width, Int(block.maxX.rounded(.up)))), count: height)
 
         let canvas = Canvas(pixels: pixels, width: width, height: height)
         cleanStrip(canvas, leftSide: true, reach: leftReach, stripWidth: stripWidth, padding: padding)
