@@ -162,14 +162,16 @@ enum TextFocus {
     /// Cleans one side. Works on a grid `stripWidth` columns wide whose column 0 is the photo's
     /// outer edge on that side.
     ///
-    /// A pixel is painted only if it (1) lies between the edge and the text, (2) is clearly redder
-    /// than the paper, (3) isn't part of anything with crisp edges, and (4) connects to the photo's
-    /// edge through pixels that also qualify. Fingers pass all four; letters (sharp), page shadows
-    /// and gray boxes (not redder than paper), and marks within the margin (not connected to the
-    /// edge) don't. Painting fades in through a soft mask, so there's no hard edge.
+    /// A finger is found as pixels that (1) lie between the edge and the text block, (2) are clearly
+    /// redder than the paper, (3) aren't part of anything with crisp edges, and (4) connect to the
+    /// photo's edge through pixels that also qualify. Fingers pass all four; letters (sharp), page
+    /// shadows and gray boxes (not redder than paper), and marks within the margin (not connected
+    /// to the edge) don't. Painting fades in through a soft mask, so there's no hard edge, except
+    /// at the text block's side, where it stops sharply.
     private static func cleanStrip(_ canvas: Canvas, leftSide: Bool, reach: [Int], stripWidth: Int, padding: Int) {
         let pixels = canvas.pixels, width = canvas.width, height = canvas.height
-        let columns = stripWidth
+        // A few columns beyond the strip, for carrying the finger mask past the text block's side.
+        let columns = min(width / 2, stripWidth + max(2, padding) + 1)
         /// The photo column for grid column `c`.
         func photoX(_ c: Int) -> Int { leftSide ? c : width - 1 - c }
         /// Whether grid cell (c, y) lies between the edge and the row's text.
@@ -285,8 +287,19 @@ enum TextFocus {
         }
         guard marked > 0 else { return }
 
-        // Grow the mask a little (to cover the finger's soft edges), then feather it.
+        // Where a finger reaches the text block's side, carry the mask on past it, so the
+        // feathering below doesn't fade out just before the block: the finger is painted out
+        // fully right up to the block's edge (painting itself still stops there).
         let radius = max(2, padding)
+        for y in 0..<height {
+            let limit = leftSide ? reach[y] : width - reach[y] // Margin cells in this row.
+            guard limit > 0, limit < columns,
+                  (max(0, limit - radius)..<limit).contains(where: { mask[y * columns + $0] == 1 })
+            else { continue }
+            for c in limit..<min(columns, limit + radius + 1) { mask[y * columns + c] = 1 }
+        }
+
+        // Grow the mask a little (to cover the finger's soft edges), then feather it.
         let grown = windowSums(mask, width: columns, height: height, radius: radius).map { $0 > 0.5 ? Float(1) : 0 }
         let feathered = windowSums(grown, width: columns, height: height, radius: radius)
         func windowCount(_ i: Int, _ n: Int) -> Float { Float(min(i + radius, n - 1) - max(i - radius, 0) + 1) }
@@ -294,7 +307,9 @@ enum TextFocus {
         for y in 0..<height {
             let color = paper(at: y)
             let rows = windowCount(y, height)
-            for c in 0..<columns where isMargin(c, y) && nearEdge[y * columns + c] < 0.5 {
+            // Crisp details on the finger (a nail's rim, its outline) are painted too: only the
+            // margin outside the text block is touched, so no text is at risk.
+            for c in 0..<columns where isMargin(c, y) {
                 let alpha = Double(feathered[y * columns + c] / (rows * windowCount(c, columns)))
                 guard alpha > 0.001 else { continue }
                 let i = (y * width + photoX(c)) * 4
