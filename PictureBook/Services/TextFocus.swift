@@ -141,38 +141,66 @@ enum TextFocus {
     /// only up to its edge; the part inside is left as photographed, so nothing within the text
     /// area (letters, pictures) is ever covered.
     private static func cleanMargins(_ pixels: UnsafeMutablePointer<UInt8>, width: Int, height: Int, lines: [CGRect]) {
-        guard let first = lines.first else { return }
+        let canvas = Canvas(pixels: pixels, width: width, height: height)
+        let lines = lines.compactMap { trimmedToInk($0, canvas) }
+        guard !lines.isEmpty else { return }
         let lineHeight = lines.map(\.height).sorted()[lines.count / 2]
         let padding = max(3, Int(lineHeight * 0.3))
         let stripWidth = Int(Double(width) * 0.08)
         guard stripWidth >= 4, height >= 4 else { return }
-        let block = lines.dropFirst().reduce(first) { $0.union($1) }
+        // The text area's sides come from the real lines of text. Short boxes (a page number
+        // printed out in the corner, say) would otherwise push a whole side outward and leave a
+        // thumb beside the text unpainted; they're kept clear on their own rows below instead.
+        let isLong = { (line: CGRect) in line.width >= line.height * 4 }
+        let bodyLines = lines.contains(where: isLong) ? lines.filter(isLong) : lines
+        let shortLines = lines.filter { !isLong($0) }
+        let block = bodyLines.dropFirst().reduce(bodyLines[0]) { $0.union($1) }
 
         // The text area: the block, but with each side bent inward at the middle, since warped
         // pages bow the text toward the fold halfway down. Each side runs straight from its top
         // corner to a middle point and on to its bottom corner. The middle point moves in as far
-        // as the text allows (every line stays inside), up to `maximumBend` of the width.
-        let midY = block.midY, halfHeight = max(1, block.height / 2)
-        /// How much of the bend applies at row `y`: all of it halfway down, none at the top and bottom.
-        func bendShare(_ y: Double) -> Double { max(0, 1 - abs(y - midY) / halfHeight) }
-        var leftBend = Double(width) * maximumBend, rightBend = leftBend
-        for line in lines {
-            // The line's row nearest the middle, where the bent side comes closest to it.
-            let share = bendShare(min(max(midY, line.minY), line.maxY))
-            guard share > 0 else { continue }
-            leftBend = min(leftBend, (line.minX - block.minX) / share)
-            rightBend = min(rightBend, (block.maxX - line.maxX) / share)
+        // as the text allows (every line's end stays inside), up to `maximumBend` of the width.
+        let maximumInset = Double(width) * maximumBend
+        /// How far one side bends in at each row. `inset` is how far a line's end is in from that
+        /// side of the block.
+        ///
+        /// Each side has its own corners, level with the middle of the first and last lines that
+        /// reach it (on a spread, the lines of that page, whose tops can differ from the other
+        /// page's). Lines are measured at their middle: often the top or bottom line is the
+        /// longest, and measured by its box's edge, it would leave no room to bend at all.
+        func sideBend(inset: (CGRect) -> Double) -> (Int) -> Double {
+            let reaching = bodyLines.filter { inset($0) < maximumInset * 2 }
+            guard let topY = reaching.map(\.midY).min(), let bottomY = reaching.map(\.midY).max(),
+                  bottomY > topY else { return { _ in 0 } }
+            let midY = (topY + bottomY) / 2, halfHeight = (bottomY - topY) / 2
+            /// How much of the bend applies at row `y`: all of it halfway down, none at the corners.
+            func share(_ y: Double) -> Double { max(0, 1 - abs(y - midY) / halfHeight) }
+            var bend = maximumInset
+            for line in bodyLines where share(line.midY) > 0 {
+                bend = min(bend, inset(line) / share(line.midY))
+            }
+            return { y in bend * share(Double(y)) }
         }
+        let leftBend = sideBend { $0.minX - block.minX }
+        let rightBend = sideBend { block.maxX - $0.maxX }
 
         // How far the strips reach in from the edges: up to the sides of the text area.
-        let leftReach = (0..<height).map { y in
-            min(stripWidth, max(0, Int(block.minX + leftBend * bendShare(Double(y)))))
+        var leftReach = (0..<height).map { y in
+            min(stripWidth, max(0, Int(block.minX + leftBend(y))))
         }
-        let rightReach = (0..<height).map { y in
-            max(width - stripWidth, min(width, Int((block.maxX - rightBend * bendShare(Double(y))).rounded(.up))))
+        var rightReach = (0..<height).map { y in
+            max(width - stripWidth, min(width, Int((block.maxX - rightBend(y)).rounded(.up))))
+        }
+        // Rows with a short box outside the text area stop short of it.
+        for box in shortLines {
+            let top = max(0, Int(box.minY) - padding), bottom = min(height, Int(box.maxY.rounded(.up)) + padding)
+            guard top < bottom else { continue }
+            for y in top..<bottom {
+                leftReach[y] = min(leftReach[y], max(0, Int(box.minX) - padding))
+                rightReach[y] = max(rightReach[y], min(width, Int(box.maxX.rounded(.up)) + padding))
+            }
         }
 
-        let canvas = Canvas(pixels: pixels, width: width, height: height)
         cleanStrip(canvas, leftSide: true, reach: leftReach, stripWidth: stripWidth, padding: padding)
         cleanStrip(canvas, leftSide: false, reach: rightReach, stripWidth: stripWidth, padding: padding)
     }
@@ -181,6 +209,53 @@ enum TextFocus {
         let pixels: UnsafeMutablePointer<UInt8>
         let width: Int
         let height: Int
+    }
+
+    /// A detected line narrowed to its printed letters, or `nil` if it has none.
+    ///
+    /// The text detector can take in a thumb touching the end of a line as part of the line,
+    /// which would push the text area's side out over the thumb. Letters are dark, neutral ink;
+    /// a finger is much lighter than ink and skin-toned, so columns with no ink are trimmed off.
+    private static func trimmedToInk(_ line: CGRect, _ canvas: Canvas) -> CGRect? {
+        let pixels = canvas.pixels, width = canvas.width
+        let x0 = max(0, Int(line.minX)), x1 = min(width, Int(line.maxX.rounded(.up)))
+        let y0 = max(0, Int(line.minY)), y1 = min(canvas.height, Int(line.maxY.rounded(.up)))
+        guard x0 < x1, y0 < y1 else { return nil }
+        func luma(_ i: Int) -> Int {
+            (299 * Int(pixels[i]) + 587 * Int(pixels[i + 1]) + 114 * Int(pixels[i + 2])) / 1000
+        }
+
+        // The paper's brightness in this line: most of a line's box is paper between letters.
+        var counts = [Int](repeating: 0, count: 256)
+        var total = 0
+        for y in stride(from: y0, to: y1, by: 2) {
+            for x in stride(from: x0, to: x1, by: 2) {
+                counts[luma((y * width + x) * 4)] += 1
+                total += 1
+            }
+        }
+        var seen = 0, paper = 255
+        for level in 0..<256 {
+            seen += counts[level]
+            if seen * 10 >= total * 8 { paper = level; break }
+        }
+        let inkLimit = paper * 55 / 100
+
+        /// Whether column `x` has ink: a couple of pixels much darker than the paper and not reddish.
+        func hasInk(_ x: Int) -> Bool {
+            var found = 0
+            for y in y0..<y1 {
+                let i = (y * width + x) * 4
+                guard luma(i) < inkLimit else { continue }
+                let r = Double(pixels[i]), g = Double(pixels[i + 1]), b = Double(pixels[i + 2])
+                guard (r - b) / max(1, r + g + b) < 0.15 else { continue }
+                found += 1
+                if found >= 2 { return true }
+            }
+            return false
+        }
+        guard let first = (x0..<x1).first(where: hasInk), let last = (x0..<x1).last(where: hasInk) else { return nil }
+        return CGRect(x: Double(first), y: line.minY, width: Double(last + 1 - first), height: line.height)
     }
 
     /// Cleans one side. Works on a grid `stripWidth` columns wide whose column 0 is the photo's
@@ -323,8 +398,10 @@ enum TextFocus {
             for c in limit..<min(columns, limit + radius + 1) { mask[y * columns + c] = 1 }
         }
 
-        // Grow the mask a little (to cover the finger's soft edges), then feather it.
-        let grown = windowSums(mask, width: columns, height: height, radius: radius).map { $0 > 0.5 ? Float(1) : 0 }
+        // Grow the mask (to cover the finger's soft edges, and its outline, which can be crisp
+        // enough to be left out above), then feather it. It grows twice as far as it feathers,
+        // so the fade happens on the paper beyond the finger, not on the finger itself.
+        let grown = windowSums(mask, width: columns, height: height, radius: radius * 2).map { $0 > 0.5 ? Float(1) : 0 }
         let feathered = windowSums(grown, width: columns, height: height, radius: radius)
         func windowCount(_ i: Int, _ n: Int) -> Float { Float(min(i + radius, n - 1) - max(i - radius, 0) + 1) }
 
