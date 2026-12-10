@@ -99,34 +99,37 @@ struct QuizView: View {
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(.secondary)
 
-            Button {
-                withAnimation { isRevealed = true }
-            } label: {
-                VStack(spacing: 16) {
-                    Text(entry.sourceText)
-                        .font(.system(.title, design: .serif))
-                    if let note = hintNote(for: entry) {
-                        QuizHintView(assetID: note.assetID, wordRect: note.rect)
-                            .id(note.id) // a fresh hint (and load) for each question
-                    }
-                    if isRevealed {
-                        Divider()
-                        Text(entry.translatedText)
-                            .font(.title2)
-                    } else {
-                        Text("Tap to show the note")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
+            // A tap anywhere on the card shows the note. (A tap gesture rather than a button, so
+            // the hint inside can be slid sideways.)
+            VStack(spacing: 16) {
+                Text(entry.sourceText)
+                    .font(.system(.title, design: .serif))
+                if let note = hintNote(for: entry) {
+                    QuizHintView(assetID: note.assetID, wordRect: note.rect)
+                        .id(note.id) // a fresh hint (and load) for each question
+                        .padding(.horizontal, -24) // edge to edge, for more of the strip
                 }
-                .multilineTextAlignment(.center)
-                .padding(24)
-                .frame(maxWidth: .infinity, minHeight: 200)
-                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16))
-                .contentShape(RoundedRectangle(cornerRadius: 16))
+                if isRevealed {
+                    Divider()
+                    Text(entry.translatedText)
+                        .font(.title2)
+                } else {
+                    Text("Tap to show the note")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
             }
-            .buttonStyle(.plain)
+            .multilineTextAlignment(.center)
+            .padding(24)
+            .frame(maxWidth: .infinity, minHeight: 200)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+            .onTapGesture { withAnimation { isRevealed = true } }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(isRevealed ? [] : .isButton)
             .accessibilityHint(isRevealed ? "" : "Shows the note")
+            .accessibilityAction { withAnimation { isRevealed = true } }
 
             Text(pagesLabel(entry.pages))
                 .font(.caption.monospacedDigit())
@@ -225,22 +228,36 @@ struct QuizHintView: View {
     @Environment(PhotoLibraryService.self) private var photos
     @State private var image: UIImage?
     @State private var isUnavailable = false
+    /// Where the words' middle is across the strip (0 = left edge, 1 = right edge).
+    @State private var wordPosition = 0.5
+
+    /// The strip's height on screen, in points.
+    static let height = 58.0
 
     var body: some View {
         if !isUnavailable {
             Group {
                 if let image {
-                    Image(uiImage: image)
+                    let width = Self.height * image.size.width / max(image.size.height, 1)
+                    let picture = Image(uiImage: image)
                         .resizable()
-                        .scaledToFit()
+                        .frame(width: width, height: Self.height)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                         .accessibilityLabel("Hint: the words in their line on the page")
+                        .padding(.horizontal, 24)
+                    // The whole strip if it fits; otherwise slide it sideways, starting with
+                    // the words in view.
+                    ViewThatFits(in: .horizontal) {
+                        picture
+                        ScrollView(.horizontal, showsIndicators: false) { picture }
+                            .defaultScrollAnchor(UnitPoint(x: wordPosition, y: 0.5))
+                    }
                 } else {
                     Color.clear
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 48)
+            .frame(height: Self.height)
             .task(id: assetID) { await load() }
         }
     }
@@ -265,6 +282,7 @@ struct QuizHintView: View {
                 fold: photo.imageOrientation == .up ? photo.cgImage.flatMap(SpreadDetector.gutterPosition) : nil
             )
             strip = area
+            wordPosition = area.width > 0 ? (wordRect.midX - area.minX) / area.width : 0.5
             image = Self.crop(photo, to: area, highlighting: wordRect)
         }
         if strip == nil { isUnavailable = true }
