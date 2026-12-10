@@ -22,6 +22,9 @@ enum TextFocus {
 
     /// Border kept beside the text block, as a fraction of the image width.
     static let border = 0.015
+    /// The most the text area's sides bend inward at the middle (for warped pages), as a
+    /// fraction of the focused image's width.
+    static let maximumBend = 0.05
     /// Fewer lines than this, and the photo isn't treated as a page of text.
     static let minimumLines = 5
     /// The text block must cover at least this fraction of the photo.
@@ -133,9 +136,10 @@ enum TextFocus {
 
     /// Paints over fingers in the strips between each side edge and the text.
     ///
-    /// The strips stop at the sides of the text block's rectangle, on every row. A thumb that
-    /// reaches into the rectangle is painted out only up to its edge; the part inside is left as
-    /// photographed, so nothing within the text area (letters, pictures) is ever covered.
+    /// The strips stop at the sides of the text area: the text block, with its sides bent in at
+    /// the middle to follow a warped page. A thumb that reaches into the text area is painted out
+    /// only up to its edge; the part inside is left as photographed, so nothing within the text
+    /// area (letters, pictures) is ever covered.
     private static func cleanMargins(_ pixels: UnsafeMutablePointer<UInt8>, width: Int, height: Int, lines: [CGRect]) {
         guard let first = lines.first else { return }
         let lineHeight = lines.map(\.height).sorted()[lines.count / 2]
@@ -144,9 +148,29 @@ enum TextFocus {
         guard stripWidth >= 4, height >= 4 else { return }
         let block = lines.dropFirst().reduce(first) { $0.union($1) }
 
-        // How far the strips reach in from the edges: up to the text block's sides.
-        let leftReach = [Int](repeating: min(stripWidth, max(0, Int(block.minX))), count: height)
-        let rightReach = [Int](repeating: max(width - stripWidth, min(width, Int(block.maxX.rounded(.up)))), count: height)
+        // The text area: the block, but with each side bent inward at the middle, since warped
+        // pages bow the text toward the fold halfway down. Each side runs straight from its top
+        // corner to a middle point and on to its bottom corner. The middle point moves in as far
+        // as the text allows (every line stays inside), up to `maximumBend` of the width.
+        let midY = block.midY, halfHeight = max(1, block.height / 2)
+        /// How much of the bend applies at row `y`: all of it halfway down, none at the top and bottom.
+        func bendShare(_ y: Double) -> Double { max(0, 1 - abs(y - midY) / halfHeight) }
+        var leftBend = Double(width) * maximumBend, rightBend = leftBend
+        for line in lines {
+            // The line's row nearest the middle, where the bent side comes closest to it.
+            let share = bendShare(min(max(midY, line.minY), line.maxY))
+            guard share > 0 else { continue }
+            leftBend = min(leftBend, (line.minX - block.minX) / share)
+            rightBend = min(rightBend, (block.maxX - line.maxX) / share)
+        }
+
+        // How far the strips reach in from the edges: up to the sides of the text area.
+        let leftReach = (0..<height).map { y in
+            min(stripWidth, max(0, Int(block.minX + leftBend * bendShare(Double(y)))))
+        }
+        let rightReach = (0..<height).map { y in
+            max(width - stripWidth, min(width, Int((block.maxX - rightBend * bendShare(Double(y))).rounded(.up))))
+        }
 
         let canvas = Canvas(pixels: pixels, width: width, height: height)
         cleanStrip(canvas, leftSide: true, reach: leftReach, stripWidth: stripWidth, padding: padding)
